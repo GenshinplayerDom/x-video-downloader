@@ -12,10 +12,10 @@
 | 单测 `npm test` | 7/7 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
 | 端到端 `npm run smoke` | 通过（本地 mock，无需真实网络） |
-| Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版 |
-| GitHub 仓库 / Release | **未创建、未发布** |
+| Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版（需 wine + wine32，本机缺 wine 时 NSIS 阶段会退化成 230 KB 空壳） |
+| GitHub 仓库 / Release | 已发布 <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.0> |
 
-产物：`dist/XDownloader-Setup-1.0.0-x64.exe`（99 MB）、`dist/XDownloader-1.0.0-x64-portable.exe`（95 MB）。
+产物：`dist/XDownloader-Setup-1.0.0-x64.exe`（99.7 MB）、`dist/XDownloader-1.0.0-x64-portable.exe`（99.4 MB）。
 
 ## 目录结构
 
@@ -44,8 +44,8 @@
 
 ## 待办
 
-1. 建 GitHub 仓库并发布 1.0.0（仓库名建议 `x-video-downloader`）。
-2. 发布后回填 README 的下载表链接与版本历史（README 已按此结构预留）。
+1. ~~建 GitHub 仓库并发布 1.0.0~~ 已完成（仓库 `GenshinplayerDom/x-video-downloader`，Release `v1.0.0`）。
+2. ~~回填 README 下载链接与版本历史~~ 已完成。
 3. 若要做登录态解析受保护推文，需要引入 cookie 导入，当前架构未预留。
 
 ## 常用命令

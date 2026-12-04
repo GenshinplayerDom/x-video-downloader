@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `XDownloader-Setup-<版本>.exe` | 安装版，创建开始菜单与桌面快捷方式 |
-| `XDownloader-<版本>-x64-portable.exe` | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.0-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.0/XDownloader-Setup-1.0.0-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.0-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.0/XDownloader-1.0.0-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.0](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.0)。
 
 ## 使用
 
@@ -65,6 +65,14 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 
 ## 版本历史
 
-### 1.0.0
+### 1.0.0（2026-12-04）
 
-- 首个版本：链接解析、画质选择、分片下载、队列控制、批量下载、下载记录、代理与主题设置。
+首个公开版本，发布页：[v1.0.0](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.0)
+
+- 链接解析：支持 `x.com` / `twitter.com` / `i/web/status` 与纯推文 ID，一条推文多视频多图一起列出
+- 画质选择：多分辨率可选并显示预估体积，竖屏按短边标注
+- 分片下载：超过 6 MB 自动 Range 切片多线程并发，服务器不支持时退回单连接
+- 队列控制：并发上限可调，暂停 / 继续 / 取消、打开文件、定位目录
+- 批量模式：一次最多 20 条链接串行解析
+- 下载记录（最近 200 条）、代理三档（跟随系统 / 直连 / 自定义）、深浅双主题
+- 修复：跨域 Referer 触发 `ERR_BLOCKED_BY_CLIENT`、并发任务抢同名文件、竖屏画质标签误标 1280p、主题连点被旧响应覆盖
