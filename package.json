@@ -1,0 +1,58 @@
+{
+  "name": "x-video-downloader-client",
+  "version": "1.0.0",
+  "description": "X 视频下载器 · 独立桌面端（支持 X / Twitter 推文视频与图片）",
+  "main": "main.js",
+  "author": "GenshinplayerDom",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "check": "node scripts/check.cjs",
+    "smoke": "node scripts/smoke.cjs",
+    "dist:win": "npm run check && electron-builder --win --publish never",
+    "pack:win": "npm run check && electron-builder --win --dir"
+  },
+  "build": {
+    "appId": "com.dom.xvideodownloader",
+    "productName": "X 视频下载器",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "app.js",
+      "styles.css",
+      "lib/**/*",
+      "icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "icon": "icon.ico",
+      "artifactName": "XDownloader-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "X 视频下载器",
+      "artifactName": "XDownloader-Setup-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "XDownloader-${version}-${arch}-portable.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "44.4.5",
+    "electron-builder": "26.15.3",
+    "playwright": "1.63.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

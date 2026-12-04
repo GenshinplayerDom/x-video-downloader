@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.blockmap
+*.log
+.DS_Store
+__pycache__/

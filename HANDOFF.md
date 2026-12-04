@@ -1,0 +1,60 @@
+# 交接说明（X 视频下载器）
+
+本目录是一个**独立项目**，与 `../bilibili-downloader` 无任何代码或产物耦合：不同仓库、不同 appId（`com.dom.xvideodownloader`）、不同安装包，两者可同时安装。
+
+从本文件开始接手即可，不需要回看旧的对话记录。
+
+## 当前状态
+
+| 项 | 状态 |
+| --- | --- |
+| 版本 | 1.0.0 |
+| 单测 `npm test` | 7/7 通过 |
+| 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
+| 端到端 `npm run smoke` | 通过（本地 mock，无需真实网络） |
+| Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版 |
+| GitHub 仓库 / Release | **未创建、未发布** |
+
+产物：`dist/XDownloader-Setup-1.0.0-x64.exe`（99 MB）、`dist/XDownloader-1.0.0-x64-portable.exe`（95 MB）。
+
+## 目录结构
+
+- `main.js`：主进程。设置与历史持久化、代理（跟随系统 / 直连 / 自定义）、解析调度、下载队列（probe → 分片 / 单连接 → 合并 → 落盘 → 记历史）。
+- `preload.js`：`contextBridge` 暴露 `window.xvd`。
+- `index.html` / `styles.css` / `app.js`：渲染进程，深色为默认，浅色可切换。
+- `lib/core.js`：纯逻辑（链接解析、画质归一、文件名清洗、体积估算），被单测直接引用。
+- `tests/core.test.cjs`：7 个用例。
+- `scripts/check.cjs`：语法、文件清单、版本号一致性、**打包清单是否覆盖所有本地 require**。
+- `scripts/smoke.cjs`：本地 mock 服务同时充当解析 API 与视频 CDN。
+- `icon.ico` / `icon.png`：应用图标（脚本绘制，非位图素材）。
+
+## 关键实现约定
+
+- 解析源按 `apiSource` 依次尝试：fxtwitter → 官方 syndication → vxtwitter，可用环境变量 `XVD_API_FX` / `XVD_API_SYND` / `XVD_API_VX` 覆盖（冒烟测试即靠这个指向本地 mock）。
+- 分片策略：探测到总长 > 6 MB 且线程数 > 1 时按 Range 切片并发拉取，否则单连接；暂停/取消用 `AbortController`。
+- 文件名格式：`@用户名 - 正文片段 [pN] [推文ID].mp4`；重名自动 `(1)(2)`，并有一份**已分配未落盘**的路径保留表，防止并发任务抢到同名。
+- 下载请求**不要**带 `referer: https://x.com/`：Chromium 会把跨域 Referer 判为非法并直接 `ERR_BLOCKED_BY_CLIENT`，这是 1.0.0 修掉的坑。
+- 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
+
+## 已知限制
+
+- 本机网络只通 `api.fxtwitter.com`，`x.com` / `api.x.com` / `cdn.syndication.twimg.com` 均不可达，真实联调需用户自备代理；因此端到端验证全部基于本地 mock。
+- 未找到任何真实带视频的推文 ID 可用于手工回归，媒体字段结构按 fxtwitter 公开 schema 推断 + 自制 fixture。
+- 跨平台打包时若 `wine` 缺失，NSIS 安装器阶段会失败并只留 230 KB 空壳，需要 `wine` + `wine32`。
+
+## 待办
+
+1. 建 GitHub 仓库并发布 1.0.0（仓库名建议 `x-video-downloader`）。
+2. 发布后回填 README 的下载表链接与版本历史（README 已按此结构预留）。
+3. 若要做登录态解析受保护推文，需要引入 cookie 导入，当前架构未预留。
+
+## 常用命令
+
+```bash
+npm install
+npm start          # 启动
+npm test           # 纯逻辑单测
+npm run check      # 静态检查
+npm run smoke      # 端到端（本地 mock）
+npm run dist:win   # 打 Windows 安装版 + 便携版
+```

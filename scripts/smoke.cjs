@@ -1,0 +1,263 @@
+'use strict';
+
+/* ============================================================
+ * X 视频下载器 · 端到端冒烟
+ * 本地 mock 同时充当「解析 API」与「视频 CDN」：
+ *  - 验证解析 → 渲染 → 分片下载 → 落盘（字节级校验）
+ *  - 验证暂停/取消、批量下载、队列与设置页
+ * 不依赖真实 X 网络，因此可在 CI / 无代理环境运行。
+ * ============================================================ */
+const http = require('http');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const assert = require('assert');
+const { _electron } = require('playwright');
+
+const ROOT = path.resolve(__dirname, '..');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'xvd-smoke-'));
+const DL = path.join(TMP, 'downloads');
+const DATA = path.join(TMP, 'userdata');
+const ART = path.join(ROOT, 'artifacts');
+fs.mkdirSync(DL, { recursive: true });
+fs.mkdirSync(DATA, { recursive: true });
+fs.mkdirSync(ART, { recursive: true });
+
+const HIGH = Buffer.alloc(8 * 1000 * 1000, 0x41); // 8MB：触发分片多线程
+const SLOW = Buffer.alloc(2 * 1000 * 1000, 0x42); // 2MB：服务端限速，便于测试取消
+const PHOTO = Buffer.alloc(180 * 1000, 0x43);
+const HIGH_MD5 = crypto.createHash('md5').update(HIGH).digest('hex');
+const PHOTO_MD5 = crypto.createHash('md5').update(PHOTO).digest('hex');
+
+const TWEET_ID = '1234567890123456789';
+const TWEET_ID_2 = '2234567890123456789';
+
+function tweetJson(id, base) {
+  return {
+    code: 200,
+    message: 'OK',
+    tweet: {
+      url: 'https://x.com/mock/status/' + id,
+      id: id,
+      text: 'Mock 推文 ' + id.slice(-4) + '：这是一条用于端到端测试的视频推文，包含两种画质和一个图片。',
+      author: { name: 'Mock Author', screen_name: 'mock_author', avatar_url: base + '/avatar.jpg' },
+      created_at: 'Wed Nov 25 10:00:00 +0000 2026',
+      likes: 1200, retweets: 300, replies: 88, views: 45000,
+      media: {
+        videos: [
+          {
+            type: 'video',
+            thumbnail_url: base + '/thumb1.jpg',
+            duration: 30,
+            variants: [
+              { url: base + '/media/high.mp4', bitrate: 2176000, content_type: 'video/mp4', width: 1280, height: 720 },
+              { url: base + '/media/high-480.mp4', bitrate: 832000, content_type: 'video/mp4', width: 854, height: 480 },
+              { url: base + '/media/hls.m3u8', content_type: 'application/x-mpegURL' }
+            ]
+          },
+          {
+            type: 'video',
+            thumbnail_url: base + '/thumb2.jpg',
+            duration: 12,
+            variants: [{ url: base + '/media/slow.mp4', bitrate: 1200000, content_type: 'video/mp4', width: 720, height: 1280 }]
+          }
+        ],
+        photos: [{ url: base + '/media/photo.jpg', width: 1200, height: 800 }]
+      }
+    }
+  };
+}
+
+function sendRange(req, res, buf, filePath) {
+  const range = req.headers.range;
+  if (!range) {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length, 'accept-ranges': 'bytes' });
+    res.end(buf);
+    return;
+  }
+  const m = /bytes=(\d+)-(\d*)/.exec(range);
+  const start = Number(m[1]) || 0;
+  const end = m[2] ? Number(m[2]) : buf.length - 1;
+  res.writeHead(206, {
+    'content-type': 'application/octet-stream',
+    'content-range': 'bytes ' + start + '-' + end + '/' + buf.length,
+    'content-length': String(end - start + 1),
+    'accept-ranges': 'bytes'
+  });
+  res.end(buf.subarray(start, end + 1));
+}
+
+const server = http.createServer(function (req, res) {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  if (url.pathname.startsWith('/status/')) {
+    const id = url.pathname.split('/').pop();
+    res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+    res.end(JSON.stringify(tweetJson(/^\d+$/.test(id) ? id : TWEET_ID, base)));
+    return;
+  }
+  if (url.pathname === '/media/high.mp4') return sendRange(req, res, HIGH);
+  if (url.pathname === '/media/high-480.mp4') return sendRange(req, res, HIGH.subarray(0, 1000));
+  if (url.pathname === '/media/photo.jpg') return sendRange(req, res, PHOTO);
+  if (url.pathname === '/media/slow.mp4') {
+    // 限速：每 40ms 发 32KB，保证「取消」来得及
+    const range = req.headers.range;
+    const m = range ? /bytes=(\d+)-(\d*)/.exec(range) : null;
+    const start = m ? Number(m[1]) : 0;
+    const end = m && m[2] ? Number(m[2]) : SLOW.length - 1;
+    res.writeHead(m ? 206 : 200, {
+      'content-type': 'application/octet-stream',
+      'accept-ranges': 'bytes',
+      'content-length': String(end - start + 1),
+      ...(m ? { 'content-range': 'bytes ' + start + '-' + end + '/' + SLOW.length } : {})
+    });
+    let pos = start;
+    const timer = setInterval(function () {
+      if (pos > end) { clearInterval(timer); res.end(); return; }
+      const chunk = SLOW.subarray(pos, Math.min(end + 1, pos + 32768));
+      pos += chunk.length;
+      res.write(chunk);
+    }, 40);
+    req.on('close', function () { clearInterval(timer); });
+    return;
+  }
+  if (url.pathname === '/avatar.jpg' || url.pathname === '/thumb1.jpg' || url.pathname === '/thumb2.jpg') {
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': 1 });
+    res.end(Buffer.from([0xff]));
+    return;
+  }
+  res.writeHead(404);
+  res.end('not found');
+});
+
+function md5File(p) {
+  return crypto.createHash('md5').update(fs.readFileSync(p)).digest('hex');
+}
+
+(async function main() {
+  await new Promise(function (r) { server.listen(0, '127.0.0.1', r); });
+  const PORT = server.address().port;
+  const base = 'http://127.0.0.1:' + PORT;
+  const app = await _electron.launch({
+    executablePath: require('electron'),
+    args: ['.', '--no-sandbox'],
+    cwd: ROOT,
+    env: Object.assign({}, process.env, {
+      XVD_API_FX: base,
+      XVD_API_VX: base,
+      XVD_API_SYND: base,
+      XVD_USER_DATA: DATA,
+      XVD_DOWNLOAD_DIR: DL
+    })
+  });
+  const page = await app.firstWindow();
+  await page.waitForTimeout(700);
+
+  const shot = async function (name) {
+    const b64 = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64'));
+    fs.writeFileSync(path.join(ART, name + '.png'), Buffer.from(b64, 'base64'));
+  };
+
+  const waitDone = async function (count) {
+    await page.waitForFunction((n) => {
+      const cards = [...document.querySelectorAll('#queue-list .queue-card')];
+      const done = cards.filter((c) => /完成/.test(c.querySelector('.queue-status').textContent)).length;
+      return done >= n;
+    }, count, { timeout: 60000 });
+  };
+
+  // 1) 单条解析与渲染
+  await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID);
+  await page.click('#parse-btn');
+  await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal((await page.locator('#author-name').textContent()).trim(), 'Mock Author', '作者名应渲染');
+  assert.match(await page.locator('#tweet-open').getAttribute('href'), /status\/1234567890123456789/, '应能打开原推');
+  const rows = await page.locator('.media-row').count();
+  assert.equal(rows, 3, '应渲染 2 个视频 + 1 张图片');
+  const opts = await page.locator('.media-row').first().locator('.quality-select option').allTextContents();
+  assert.equal(opts.length, 2, 'm3u8 应被剔除，只剩 2 个 mp4 画质');
+  assert.match(opts[0], /720p/, '默认最高画质应为 720p');
+  assert.match(await page.locator('.media-row').first().locator('.media-size').textContent(), /预估 7\.8 MB/, '应显示预估体积');
+  await shot('01-home-result');
+
+  // 2) 分片下载 → 落盘字节校验
+  await page.locator('.media-row').first().locator('.dl-one').click();
+  await page.locator('#queue-panel').waitFor({ state: 'visible', timeout: 5000 });
+  await waitDone(1);
+  const files = fs.readdirSync(DL).filter((n) => n.endsWith('.mp4'));
+  assert.equal(files.length, 1, '应落盘 1 个 mp4');
+  const p1 = path.join(DL, files[0]);
+  assert.equal(md5File(p1), HIGH_MD5, '分片下载合并后字节应与源一致');
+  assert.equal(fs.statSync(p1).size, HIGH.length, '文件大小应与源一致');
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '临时分片目录应被清理');
+  await shot('02-queue-done');
+  await page.click('#queue-close');
+
+  // 3) 取消限速下载
+  await page.locator('.media-row').nth(1).locator('.dl-one').click();
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('#queue-list .queue-card')];
+    return cards.some((c) => /下载中/.test(c.querySelector('.queue-status').textContent));
+  }, null, { timeout: 15000 });
+  const cancelBtn = page.locator('#queue-list .queue-card').first().locator('.queue-btns .btn.danger');
+  await cancelBtn.click();
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('#queue-list .queue-card')];
+    return cards.some((c) => /已取消/.test(c.querySelector('.queue-status').textContent));
+  }, null, { timeout: 15000 });
+  assert.ok(!fs.readdirSync(DL).some((n) => n.includes('slow')), '取消后不应留下半成品文件');
+  await page.click('#queue-close');
+
+  // 4) 图片下载
+  await page.locator('.media-row').nth(2).locator('.dl-photo').click();
+  await waitDone(2);
+  const jpgs = fs.readdirSync(DL).filter((n) => n.endsWith('.jpg'));
+  assert.equal(jpgs.length, 1, '应落盘 1 张图片');
+  assert.equal(md5File(path.join(DL, jpgs[0])), PHOTO_MD5, '图片字节应与源一致');
+  await page.click('#queue-close');
+
+  // 5) 批量解析 + 批量下载
+  await page.click('.tab[data-page="batch"]');
+  await page.fill('#batch-input', 'https://x.com/a/status/' + TWEET_ID + '\nhttps://x.com/b/status/' + TWEET_ID_2);
+  await page.click('#batch-parse');
+  await page.waitForFunction(() => document.querySelectorAll('#batch-list .batch-item').length === 2, null, { timeout: 30000 });
+  assert.match(await page.locator('#batch-summary').textContent(), /已解析 2 条/, '批量解析应成功 2 条');
+  await page.click('#batch-download');
+  await waitDone(4);
+  const mp4s = fs.readdirSync(DL).filter((n) => n.endsWith('.mp4'));
+  assert.equal(mp4s.length, 3, '批量应再落盘 2 个视频（含之前 1 个）· 实际: ' + JSON.stringify(fs.readdirSync(DL)));
+  await shot('03-batch');
+
+  // 6) 设置页与主题
+  await page.click('#queue-close');
+  await page.click('.tab[data-page="settings"]');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('#concurrency').inputValue(), '3');
+  assert.equal(await page.locator('#threads').inputValue(), '4');
+  await page.click('#theme-toggle');
+  assert.equal(await page.getAttribute('body', 'data-theme'), 'light', '主题切换应生效');
+  await page.click('#theme-toggle');
+  await page.waitForTimeout(300);
+  await shot('04-settings');
+
+  // 7) 记录页（若当前为浅色先切回深色）
+  if ((await page.getAttribute('body', 'data-theme')) === 'light') await page.click('#theme-toggle');
+  await page.waitForTimeout(300);
+  await page.click('.tab[data-page="history"]');
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history-item').length >= 3, null, { timeout: 10000 });
+  const histNames = await page.locator('.history-name').allTextContents();
+  assert.ok(histNames.every((n) => n.trim().length > 0), '历史记录应有文件名');
+  await shot('05-history');
+
+  await app.close();
+  server.close();
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 全链路通过');
+  fs.rmSync(TMP, { recursive: true, force: true });
+})().catch(async function (e) {
+  console.error('FAIL:', e && e.stack || e);
+  try { server.close(); } catch (x) { }
+  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (x) { }
+  process.exit(1);
+});

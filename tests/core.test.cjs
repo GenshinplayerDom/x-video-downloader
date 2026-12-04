@@ -1,0 +1,100 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const core = require('../lib/core');
+
+test('extractTweetId 支持各种链接与纯 ID', function () {
+  assert.equal(core.extractTweetId('https://x.com/jack/status/20'), '20');
+  assert.equal(core.extractTweetId('https://twitter.com/jack/status/20?s=21'), '20');
+  assert.equal(core.extractTweetId('https://mobile.twitter.com/jack/status/1234567890123456789'), '1234567890123456789');
+  assert.equal(core.extractTweetId('https://x.com/i/web/status/1234567890123456789'), '1234567890123456789');
+  assert.equal(core.extractTweetId('1234567890123456789'), '1234567890123456789');
+  assert.equal(core.extractTweetId('https://x.com/jack'), '');
+  assert.equal(core.extractTweetId('随便一段文字'), '');
+});
+
+test('syndicationToken 与官方算法一致', function () {
+  assert.equal(core.syndicationToken('1580661436132757506'), '3txslhgbjje');
+});
+
+test('parseVariantQuality 从 URL 推断分辨率与码率', function () {
+  const q = core.parseVariantQuality('https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/abc.mp4?tag=12', { bitrate: 2176000 });
+  assert.equal(q.kind, 'mp4');
+  assert.equal(q.width, 1280);
+  assert.equal(q.height, 720);
+  assert.match(q.label, /720p/);
+  assert.match(q.label, /2\.2 Mbps/);
+});
+
+test('fromFx 归一化视频变体：排序、剔除 m3u8、保留 GIF 类型', function () {
+  const data = {
+    code: 200,
+    tweet: {
+      id: '111',
+      url: 'https://x.com/a/status/111',
+      text: 'hello video',
+      author: { name: 'A', screen_name: 'a', avatar_url: 'https://pbs/avatar.jpg' },
+      created_at: 'Wed Oct 10 20:19:24 +0000 2018',
+      likes: 10, retweets: 2, replies: 1, views: 100,
+      media: {
+        videos: [
+          {
+            type: 'video', thumbnail_url: 'https://pbs/thumb.jpg', duration: 30,
+            variants: [
+              { url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/320x180/a.mp4', bitrate: 256000, width: 320, height: 180, content_type: 'video/mp4' },
+              { url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/a.mp4', bitrate: 2176000, width: 1280, height: 720, content_type: 'video/mp4' },
+              { url: 'https://video.twimg.com/a/playlist.m3u8', content_type: 'application/x-mpegURL' }
+            ]
+          },
+          {
+            type: 'gif', thumbnail_url: 'https://pbs/gif.jpg', duration: 5,
+            variants: [{ url: 'https://video.twimg.com/g/640x360.mp4', content_type: 'video/mp4' }]
+          }
+        ],
+        photos: [{ url: 'https://pbs/photo.jpg', width: 1200, height: 800 }]
+      }
+    }
+  };
+  const t = core.fromFx(data);
+  assert.equal(t.id, '111');
+  assert.equal(t.videos.length, 2);
+  assert.equal(t.videos[0].variants.length, 2, 'm3u8 应被剔除');
+  assert.equal(t.videos[0].variants[0].height, 720, '应按码率从高到低排序');
+  assert.equal(t.videos[1].kind, 'gif');
+  assert.equal(t.photos.length, 1);
+  assert.equal(t.hasMedia, true);
+});
+
+test('fromSyndication 支持官方结构', function () {
+  const data = {
+    id_str: '222',
+    text: 'synd',
+    user: { name: 'B', screen_name: 'b', profile_image_url_https: 'https://pbs/b.jpg' },
+    favorite_count: 3,
+    mediaDetails: [
+      {
+        type: 'video', media_url_https: 'https://pbs/t.jpg',
+        video_info: { duration_millis: 60000, variants: [{ url: 'https://video.twimg.com/s/720x1280.mp4', bitrate: 1000000, content_type: 'video/mp4' }] }
+      },
+      { type: 'photo', media_url_https: 'https://pbs/p.jpg', original_info: { width: 800, height: 600 } }
+    ]
+  };
+  const t = core.fromSyndication(data);
+  assert.equal(t.id, '222');
+  assert.equal(t.videos.length, 1);
+  assert.equal(t.videos[0].duration, 60);
+  assert.equal(t.photos.length, 1);
+});
+
+test('safeName 过滤非法字符并限长', function () {
+  assert.equal(core.safeName('  a/b:c*?  '), 'a b c');
+  const long = core.safeName('x'.repeat(200));
+  assert.equal(long.length, 120);
+  assert.equal(core.safeName(''), 'x-video');
+});
+
+test('estimateBytes 按码率与时长估算', function () {
+  assert.equal(core.estimateBytes(60, 2000000), 15000000);
+  assert.equal(core.estimateBytes(0, 2000000), 0);
+});

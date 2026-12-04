@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X 视频下载器</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-theme="dark">
+
+<div class="left-rail">
+  <button type="button" class="rail-btn theme-toggle" id="theme-toggle" title="切换浅色 / 深色">☀️</button>
+  <button type="button" class="rail-btn alt" id="rail-home" title="解析">🧭</button>
+  <button type="button" class="rail-btn alt" id="rail-queue" title="下载队列">📥<span class="rail-badge" id="queue-badge" hidden>0</span></button>
+  <button type="button" class="rail-btn" id="rail-history" title="下载记录">🕘</button>
+  <button type="button" class="rail-btn" id="rail-settings" title="设置">⚙</button>
+</div>
+
+<main class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">▶</span>
+      <div class="brand-copy">
+        <h1>X 视频下载器<span class="brand-sub">· X / Twitter 推文媒体</span></h1>
+        <p>粘贴推文链接，一键保存视频、动图与图片</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="chip" id="source-chip" title="当前解析源">解析源：自动</span>
+      <span class="chip" id="proxy-chip" title="当前网络模式">网络：跟随系统</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab active" data-page="home" role="tab" aria-selected="true">链接解析</button>
+    <button type="button" class="tab" data-page="batch" role="tab" aria-selected="false">批量下载</button>
+    <button type="button" class="tab" data-page="history" role="tab" aria-selected="false">下载记录</button>
+    <button type="button" class="tab" data-page="settings" role="tab" aria-selected="false">设置</button>
+  </nav>
+
+  <section class="page" id="home-page">
+    <div class="hero">
+      <div class="hero-copy">
+        <h2>粘贴一条推文，选择画质后下载</h2>
+        <p>支持 x.com / twitter.com 的 /status/ 链接、i/web/status 链接与纯数字 ID；图片按原图保存。</p>
+      </div>
+      <div class="hero-badge">公开推文 · 免登录</div>
+    </div>
+
+    <div class="finder card">
+      <div class="finder-row">
+        <input type="text" id="link-input" placeholder="https://x.com/user/status/1234567890123456789" spellcheck="false" autocomplete="off">
+        <button type="button" class="btn primary" id="parse-btn">解析</button>
+        <button type="button" class="btn ghost" id="paste-btn" title="从剪贴板粘贴">粘贴</button>
+      </div>
+      <div class="finder-hint" id="parse-hint">解析后可逐条选择画质；GIF 会保存为无声 MP4。</div>
+    </div>
+
+    <div class="result card" id="result" hidden>
+      <div class="tweet-head">
+        <div class="tweet-author">
+          <img id="author-avatar" alt="" class="avatar">
+          <div class="author-copy">
+            <div class="author-name" id="author-name"></div>
+            <div class="author-handle" id="author-handle"></div>
+          </div>
+        </div>
+        <div class="tweet-meta">
+          <span id="tweet-date"></span>
+          <a id="tweet-open" href="#" target="_blank" rel="noreferrer" class="mini-link">打开原推 ↗</a>
+        </div>
+      </div>
+      <div class="tweet-text" id="tweet-text"></div>
+      <div class="tweet-stats" id="tweet-stats"></div>
+
+      <div class="media-list" id="media-list"></div>
+
+      <div class="result-actions">
+        <div class="result-tip" id="result-tip">提示：下载需要能访问 video.twimg.com，代理可在设置里配置</div>
+        <div class="result-btns">
+          <button type="button" class="btn ghost" id="download-all">下载全部媒体</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="empty" id="empty-tip">
+      <div class="empty-icon">𝕏</div>
+      <h3>还没有解析内容</h3>
+      <p>在上方粘贴一条公开推文链接试试；当前网络无法访问 X 时，请在「设置 → 网络代理」里配置代理。</p>
+    </div>
+  </section>
+
+  <section class="page" id="batch-page" hidden>
+    <div class="hero compact">
+      <div class="hero-copy">
+        <h2>一次粘贴多条推文链接</h2>
+        <p>每行一条，可混用完整链接与纯数字 ID；解析完成后勾选要下载的条目。</p>
+      </div>
+    </div>
+    <div class="card batch-input">
+      <textarea id="batch-input" rows="5" placeholder="https://x.com/a/status/1234567890&#10;https://x.com/b/status/9876543210" spellcheck="false"></textarea>
+      <div class="batch-input-actions">
+        <div class="batch-hint" id="batch-hint">一次最多解析 20 条，串行请求以降低风控概率。</div>
+        <div class="batch-btns">
+          <button type="button" class="btn ghost" id="batch-clear">清空</button>
+          <button type="button" class="btn primary" id="batch-parse">开始解析</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card batch-panel" id="batch-panel" hidden>
+      <div class="batch-head">
+        <div class="batch-summary" id="batch-summary"></div>
+        <div class="batch-actions">
+          <button type="button" class="btn ghost" id="batch-select-all">全选</button>
+          <button type="button" class="btn primary" id="batch-download">下载选中</button>
+        </div>
+      </div>
+      <div class="batch-list" id="batch-list"></div>
+    </div>
+  </section>
+
+  <section class="page" id="history-page" hidden>
+    <div class="history-head">
+      <div>
+        <h2>下载记录</h2>
+        <p class="muted" id="history-count"></p>
+      </div>
+      <div class="history-actions">
+        <button type="button" class="btn ghost danger" id="history-clear">清空记录</button>
+      </div>
+    </div>
+    <div class="history-list" id="history-list"></div>
+    <div class="empty" id="history-empty">
+      <div class="empty-icon">🗂</div>
+      <h3>还没有下载记录</h3>
+      <p>下载完成的文件会出现在这里，可一键定位到文件夹。</p>
+    </div>
+  </section>
+
+  <section class="page" id="settings-page" hidden>
+    <div class="card settings-card">
+      <div class="section-title">下载</div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label>默认下载目录</label>
+          <p class="muted" id="dir-text">—</p>
+        </div>
+        <div class="setting-action">
+          <button type="button" class="btn ghost" id="choose-dir">选择目录</button>
+          <button type="button" class="btn ghost" id="open-dir">打开</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label for="concurrency">同时下载任务数</label>
+          <p class="muted">同时进行的任务上限，其余任务自动排队。</p>
+        </div>
+        <select id="concurrency">
+          <option value="1">1 个</option>
+          <option value="2">2 个</option>
+          <option value="3">3 个（推荐）</option>
+          <option value="4">4 个</option>
+          <option value="6">6 个</option>
+          <option value="8">8 个</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label for="threads">单文件分片线程</label>
+          <p class="muted">大于 6 MB 的视频会按 Range 分片并发下载，服务器不支持时自动退回单连接。</p>
+        </div>
+        <select id="threads">
+          <option value="2">2 线程</option>
+          <option value="4">4 线程（推荐）</option>
+          <option value="6">6 线程</option>
+          <option value="8">8 线程</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label>文件名附带推文 ID</label>
+          <p class="muted">开启后文件名末尾带推文 ID，便于回溯来源。</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="name-with-id"><span></span></label>
+      </div>
+
+      <div class="section-title">网络</div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label for="proxy-mode">代理模式</label>
+          <p class="muted">国内网络通常需要代理才能解析与下载 X 媒体。</p>
+        </div>
+        <select id="proxy-mode">
+          <option value="system">跟随系统代理</option>
+          <option value="direct">直连（不使用代理）</option>
+          <option value="custom">自定义代理</option>
+        </select>
+      </div>
+      <div class="setting-row" id="proxy-url-row" hidden>
+        <div class="setting-copy">
+          <label for="proxy-url">代理地址</label>
+          <p class="muted">支持 http:// 与 socks5://，例如 socks5://127.0.0.1:7890</p>
+        </div>
+        <input type="text" id="proxy-url" class="text-input" placeholder="socks5://127.0.0.1:7890">
+      </div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label for="api-source">解析源</label>
+          <p class="muted">自动模式会先试 fxtwitter，失败后用官方 syndication 接口兜底。</p>
+        </div>
+        <select id="api-source">
+          <option value="auto">自动（推荐）</option>
+          <option value="fxtwitter">仅 fxtwitter</option>
+          <option value="syndication">仅官方 syndication</option>
+        </select>
+      </div>
+
+      <div class="section-title">外观</div>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <label for="theme-select">主题</label>
+          <p class="muted">深色更适合夜间使用，浅色接近 X 网页版。</p>
+        </div>
+        <select id="theme-select">
+          <option value="dark">深色</option>
+          <option value="light">浅色</option>
+        </select>
+      </div>
+
+      <div class="settings-foot">
+        <span class="muted" id="version-text"></span>
+        <span class="muted">解析与下载均由本机直连/代理完成，不上传任何链接</span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<section class="queue-panel" id="queue-panel" hidden>
+  <div class="queue-head">
+    <div>
+      <h2>下载队列</h2>
+      <p class="muted" id="queue-sub"></p>
+    </div>
+    <div class="queue-actions">
+      <button type="button" class="btn ghost" id="queue-clear">清理已完成</button>
+      <button type="button" class="icon-btn" id="queue-close" title="收起">✕</button>
+    </div>
+  </div>
+  <div class="queue-list" id="queue-list"></div>
+  <div class="empty small" id="queue-empty">
+    <div class="empty-icon">📥</div>
+    <h3>队列是空的</h3>
+    <p>解析后点击下载，任务会出现在这里。</p>
+  </div>
+</section>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
