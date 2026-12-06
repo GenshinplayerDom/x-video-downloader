@@ -1,6 +1,6 @@
 {
   "name": "x-video-downloader-client",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "X 视频下载器 · 独立桌面端（支持 X / Twitter 推文视频与图片）",
   "main": "main.js",
   "author": "GenshinplayerDom",

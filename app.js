@@ -137,7 +137,10 @@
     // 队列浮层固定在右侧且层级高于页面，切页时若继续留着，
     // 会把设置/记录页右侧的按钮和下拉框整个盖住，连点击都被它吃掉
     const queuePanel = $('queue-panel');
-    if (queuePanel && !queuePanel.hidden) queuePanel.hidden = true;
+    if (queuePanel && !queuePanel.hidden) {
+      queuePanel.hidden = true;
+      document.body.classList.remove('queue-open');
+    }
     ['home', 'batch', 'history', 'settings'].forEach(function (p) {
       const page = $(p + '-page');
       if (page) page.hidden = p !== name;
@@ -414,6 +417,8 @@
     const panel = $('queue-panel');
     if (force) panel.hidden = false;
     else panel.hidden = !panel.hidden;
+    // 宽窗口下浮层会盖住内容区右侧的下载按钮和提示文字，让内容区跟着让位
+    document.body.classList.toggle('queue-open', !panel.hidden);
   }
 
   function handleUpdate(data) {
@@ -469,6 +474,10 @@
       list.appendChild(row);
     });
     $('batch-summary').innerHTML = '已解析 <strong>' + okCount + '</strong> 条，可下载 <strong>' + selCount + '</strong> 条';
+    // 全选按钮文案跟着状态走，否则点了会「全选」变「全不选」但按钮还写着全选
+    const allOn = okCount > 0 && state.batch.every(function (b) { return b.selected || b.error; });
+    $('batch-select-all').textContent = allOn ? '取消全选' : '全选';
+    $('batch-select-all').disabled = okCount === 0;
     $('batch-download').disabled = selCount === 0;
   }
 
@@ -535,21 +544,31 @@
     $('history-empty').hidden = list.length > 0;
     $('history-count').textContent = list.length ? ('共 ' + list.length + ' 条记录') : '';
     list.forEach(function (rec) {
+      const missing = !!rec.missing;
       const item = document.createElement('div');
-      item.className = 'history-item';
+      item.className = 'history-item' + (missing ? ' is-missing' : '');
       item.innerHTML =
         (rec.thumb ? '<img class="history-thumb" alt="" src="' + esc(rec.thumb) + '">' : '<div class="history-thumb"></div>') +
         '<div class="history-body">' +
           '<div class="history-name" title="' + esc(rec.filename || '') + '">' + esc(rec.filename || '文件') + '</div>' +
-          '<div class="history-meta"><span>' + fmtBytes(rec.size) + '</span><span>' + dateText(rec.at ? new Date(rec.at).toISOString() : '') + '</span><span>' + esc(rec.title || '') + '</span></div>' +
+          '<div class="history-meta"><span>' + fmtBytes(rec.size) + '</span><span>' + dateText(rec.at ? new Date(rec.at).toISOString() : '') + '</span><span>' + esc(rec.title || '') + '</span>' +
+            (missing ? '<span class="missing-tag">文件已删除</span>' : '') +
+          '</div>' +
         '</div>' +
         '<div class="history-actions-cell">' +
-          '<button type="button" class="btn ghost open">打开</button>' +
-          '<button type="button" class="btn ghost reveal">文件夹</button>' +
+          (missing
+            ? '<button type="button" class="btn ghost" disabled>文件已删除</button>'
+            : '<button type="button" class="btn ghost open">打开</button>' +
+              '<button type="button" class="btn ghost reveal">文件夹</button>') +
           '<button type="button" class="btn ghost danger del">移除</button>' +
         '</div>';
-      item.querySelector('.open').addEventListener('click', function () { api.openFile(rec.path); });
-      item.querySelector('.reveal').addEventListener('click', function () { api.reveal(rec.path); });
+      if (!missing) {
+        item.querySelector('.open').addEventListener('click', async function () {
+          const r = await api.openFile(rec.path);
+          if (r && r.ok === false) toast(r.error || '打开失败，文件可能已被移动或删除', 'warn');
+        });
+        item.querySelector('.reveal').addEventListener('click', function () { api.reveal(rec.path); });
+      }
       item.querySelector('.del').addEventListener('click', async function () {
         await api.historyRemove(rec.id);
         loadHistory();
@@ -625,7 +644,10 @@
     });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !$('queue-panel').hidden) openQueue(false);
+      if (e.key !== 'Escape') return;
+      // 先收浮层，再退回主界面：设置/记录/批量页没有独立返回按钮，Esc 是唯一顺手出口
+      if (!$('queue-panel').hidden) { openQueue(false); return; }
+      if (state.activePage && state.activePage !== 'home') showPage('home');
     });
 
     if (IS_ELECTRON) api.onDownloadUpdate(handleUpdate);
@@ -635,7 +657,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.2';
+    $('version-text').textContent = 'X 视频下载器 v1.0.3';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

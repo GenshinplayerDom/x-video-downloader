@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.2 |
-| 单测 `npm test` | 12/12 通过 |
+| 版本 | 1.0.3 |
+| 单测 `npm test` | 14/14 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
-| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」用例） |
+| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「记录文件被删 → 标记缺失」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版（需 wine + wine32，本机缺 wine 时 NSIS 阶段会退化成 230 KB 空壳） |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.2> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.3> |
 
-产物：`dist/XDownloader-Setup-1.0.0-x64.exe`（99.7 MB）、`dist/XDownloader-1.0.0-x64-portable.exe`（99.4 MB）。
+产物：`dist/XDownloader-Setup-1.0.3-x64.exe`、`dist/XDownloader-1.0.3-x64-portable.exe`。
 
 ## 目录结构
 
@@ -24,7 +24,7 @@
 - `index.html` / `styles.css` / `app.js`：渲染进程，深色为默认，浅色可切换。
 - `lib/core.js`：纯逻辑（链接解析、画质归一、文件名清洗、体积估算、记录 ID），被单测直接引用。
 - `lib/naming.js`：文件名分配（同名递增、预留集合、500 个用满后时间戳兜底），被单测直接引用。
-- `tests/core.test.cjs`：7 个用例。
+- `tests/core.test.cjs`：11 个用例（含 Range 响应校验、emoji 安全截断）。
 - `scripts/check.cjs`：语法、文件清单、版本号一致性、**打包清单是否覆盖所有本地 require**。
 - `scripts/smoke.cjs`：本地 mock 服务同时充当解析 API 与视频 CDN。
 - `icon.ico` / `icon.png`：应用图标（脚本绘制，非位图素材）。
@@ -39,7 +39,9 @@
 - 任务结束必须 `releasePath(this.path)`，否则失败一次后同名下载会带 ` (1)` 后缀。
 - 文件名分配统一走 `lib/naming.js` 的 `uniquePath`：占满 500 个同名时用时间戳兜底，**不能**回落成已存在的路径（会覆盖用户文件）。
 - 历史记录 ID 用 `core.makeRecordId()`，不要再用任务序号（重启会重号，删一条连带删多条）。
-- 取消时不立即删临时目录：等 `start()` 收尾再删，Windows 上写流未关闭时删目录会 EBUSY。
+- 取消时不立即删临时目录：等 `start()` 收尾（`start()` 的 catch 分支）再删，Windows 上写流未关闭时删目录会 EBUSY。
+- 分片响应必须校验 `206` + `Content-Range` 起点（`core.isRangeResponseOk`）：CDN 忽略 Range 回 200 时若照收，会把整份内容写进单个分片、合并出体积翻倍的坏文件。
+- 拒绝一个响应时用 `dropResponse(ctrl, res)` 直接 abort，**不要** `await res.body.cancel()`：服务端还在推大数据时它会一直挂着，任务永远停在「下载中」。
 - 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
 
 ## 已知限制

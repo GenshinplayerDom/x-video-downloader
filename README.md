@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.2-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.2/XDownloader-Setup-1.0.2-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.2-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.2/XDownloader-1.0.2-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.3-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.3/XDownloader-Setup-1.0.3-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.3-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.3/XDownloader-1.0.3-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.2](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.2)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.3](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.3)。
 
 ## 使用
 
@@ -64,6 +64,19 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.3（2026-12-06）
+
+发布页：[v1.0.3](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.3)
+
+- 分片请求校验状态码与 `Content-Range`：CDN 忽略 Range 直接回 200 时立刻中断，不再把整份内容写进单个分片、合并出体积翻倍的坏文件
+- 断点续传时若服务器回 200（不支持 Range）改为报错提示重新下载，避免重复追加导致文件损坏
+- 分片写入增加越界保护，服务器多发数据即报错
+- 修掉拒绝响应时 `await body.cancel()` 卡死导致任务永远停在「下载中」的问题
+- 新增读取看门狗：连接存在但 60 秒没有数据时中断并按错误重试
+- 取消下载后不会残留 `.xvd-tmp-*` 临时目录
+- 下载记录会检测文件是否还在，被外部删除的记录标记「文件已删除」并禁用打开
+- 文件名截断不再切断 emoji 代理对，避免 Windows 上生成非法文件名
 
 ### 1.0.2（2026-12-06）
 

@@ -33,9 +33,10 @@ const PHOTO_MD5 = crypto.createHash('md5').update(PHOTO).digest('hex');
 
 const TWEET_ID = '1234567890123456789';
 const TWEET_ID_2 = '2234567890123456789';
+const TWEET_ID_BAD = '3234567890123456789'; // 专用：其媒体 CDN 忽略 Range
 
 function tweetJson(id, base) {
-  return {
+  const data = {
     code: 200,
     message: 'OK',
     tweet: {
@@ -68,6 +69,18 @@ function tweetJson(id, base) {
       }
     }
   };
+  if (id === TWEET_ID_BAD) {
+    data.tweet.media = {
+      videos: [{
+        type: 'video',
+        thumbnail_url: base + '/thumb1.jpg',
+        duration: 5,
+        variants: [{ url: base + '/media/range-broken.mp4', bitrate: 1000000, content_type: 'video/mp4', width: 640, height: 360 }]
+      }],
+      photos: []
+    };
+  }
+  return data;
 }
 
 function sendRange(req, res, buf, filePath) {
@@ -121,6 +134,13 @@ const server = http.createServer(function (req, res) {
     return sendRange(req, res, HIGH);
   }
   if (url.pathname === '/media/high-480.mp4') return sendRange(req, res, HIGH.subarray(0, 1000));
+  if (url.pathname === '/media/range-broken.mp4') {
+    // 模拟忽略 Range 的 CDN：任何请求都回 200 + 整个文件。
+    // 客户端必须拒绝，否则会把整份内容追加进单个分片，合出体积翻倍的坏文件。
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(HIGH.length), 'accept-ranges': 'bytes' });
+    res.end(HIGH);
+    return;
+  }
   if (url.pathname === '/media/photo.jpg') return sendRange(req, res, PHOTO);
   if (url.pathname === '/media/slow.mp4') {
     // 限速：每 40ms 发 32KB，保证「取消」来得及
@@ -229,6 +249,7 @@ function md5File(p) {
     return cards.some((c) => /已取消/.test(c.querySelector('.queue-status').textContent));
   }, null, { timeout: 15000 });
   assert.ok(!fs.readdirSync(DL).some((n) => n.includes('slow')), '取消后不应留下半成品文件');
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '取消后临时分片目录也应清理');
   await page.click('#queue-close');
 
   // 4) 图片下载
@@ -253,9 +274,27 @@ function md5File(p) {
   const jpgsAfterBatch = fs.readdirSync(DL).filter((n) => n.endsWith('.jpg'));
   assert.equal(jpgsAfterBatch.length, 3, '批量应把图片一起下载（之前 1 张 + 每条 1 张）· 实际: ' + JSON.stringify(fs.readdirSync(DL)));
   await shot('03-batch');
-
-  // 6) 设置页与主题
   await page.click('#queue-close');
+
+  // 5.5) 服务端忽略 Range（回 200 全量）时必须报错，不能写出翻倍坏文件
+  await page.click('.tab[data-page="home"]');
+  await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID_BAD);
+  await page.click('#parse-btn');
+  await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
+  const badBefore = new Set(fs.readdirSync(DL));
+  await page.locator('.media-row').first().locator('.dl-one').click();
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('#queue-list .queue-card')];
+    return cards.some((c) => /失败/.test(c.querySelector('.queue-status').textContent));
+  }, null, { timeout: 60000 });
+  const badAdded = fs.readdirSync(DL).filter((n) => !badBefore.has(n));
+  assert.deepEqual(badAdded, [], '拒绝 Range 的源不应产出文件 · 实际新增: ' + JSON.stringify(badAdded));
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '失败后临时目录应清理');
+  const badSizes = fs.readdirSync(DL).filter((n) => n.endsWith('.mp4')).map((n) => fs.statSync(path.join(DL, n)).size);
+  assert.ok(badSizes.every((s) => s <= HIGH.length), '不应出现体积翻倍的损坏文件');
+  await shot('03b-range-reject');
+  await page.click('#queue-close');
+  // 6) 设置页与主题
   await page.click('.tab[data-page="settings"]');
   await page.waitForTimeout(300);
   assert.equal(await page.locator('#concurrency').inputValue(), '3');
@@ -274,6 +313,15 @@ function md5File(p) {
   const histNames = await page.locator('.history-name').allTextContents();
   assert.ok(histNames.every((n) => n.trim().length > 0), '历史记录应有文件名');
   await shot('05-history');
+
+  // 8) 文件被外部删除后，记录要标记为「文件已删除」而不是假装能打开
+  fs.rmSync(path.join(DL, jpgs[0]));
+  await page.click('.tab[data-page="settings"]');
+  await page.click('.tab[data-page="history"]');
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history-item.is-missing').length >= 1, null, { timeout: 10000 });
+  assert.match(await page.locator('#history-list .history-item.is-missing').first().textContent(), /文件已删除/, '应提示文件已删除');
+  await page.waitForTimeout(400);
+  await shot('05b-history-missing');
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   await app.close();

@@ -117,3 +117,22 @@ test('estimateBytes 按码率与时长估算', function () {
   assert.equal(core.estimateBytes(60, 2000000), 15000000);
   assert.equal(core.estimateBytes(0, 2000000), 0);
 });
+
+test('isRangeResponseOk 只认起点匹配的 206', function () {
+  assert.equal(core.isRangeResponseOk(206, 'bytes 1000-1999/5000', 1000), true);
+  assert.equal(core.isRangeResponseOk(206, 'bytes 0-999/5000', 1000), false, '起点不对不能放行');
+  assert.equal(core.isRangeResponseOk(200, '', 0), false, 'CDN 忽略 Range 回 200 必须拒绝');
+  assert.equal(core.isRangeResponseOk(206, null, 0), false, '缺 Content-Range 不能放行');
+  const r = core.parseContentRange('bytes 10-19/100');
+  assert.deepEqual(r, { start: 10, end: 19, total: 100 });
+  assert.equal(core.parseContentRange('bytes */100'), null);
+});
+
+test('safeName 截断不切坏 emoji', function () {
+  const name = 'a' + '😀'.repeat(80);
+  const out = core.safeName(name);
+  assert.ok(out.length <= 120, '长度不超限');
+  assert.doesNotMatch(out, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/, '不能留下孤立高代理项');
+  assert.doesNotMatch(out, /(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/, '不能留下孤立低代理项');
+  assert.equal(core.safeName('😀😀'), '😀😀', '正常 emoji 不应被削');
+});

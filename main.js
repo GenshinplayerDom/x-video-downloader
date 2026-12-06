@@ -262,10 +262,11 @@ class DownloadTask {
     const ctrl = new AbortController();
     this.controllers.add(ctrl);
     try {
-      return await net.fetch(this.url, {
+      const res = await net.fetch(this.url, {
         headers: this.headers({ range: 'bytes=' + start + '-' + end }),
         signal: ctrl.signal
       });
+      return { res: res, ctrl: ctrl };
     } finally {
       this.controllers.delete(ctrl);
     }
@@ -278,22 +279,28 @@ class DownloadTask {
       if (this.paused || this.cancelled) return;
       const start = part.start + part.got;
       const end = part.start + part.size - 1;
-      const res = await this.fetchRange(start, end, 0);
-      if (res.status === 416 && part.got >= part.size) return;
-      if (!res.ok) throw new Error('分片请求失败（HTTP ' + res.status + '）');
+      const opened = await this.fetchRange(start, end, 0);
+      const res = opened.res;
+      if (res.status === 416 && part.got >= part.size) { dropResponse(opened.ctrl, res); return; }
+      const contentRange = res.headers.get('content-range');
+      if (!core.isRangeResponseOk(res.status, contentRange, start)) {
+        dropResponse(opened.ctrl, res);
+        throw new Error('服务器未按分片返回（HTTP ' + res.status + '），已中断以免写出损坏文件');
+      }
       const reader = res.body.getReader();
       const out = fs.createWriteStream(tmp, { flags: part.got === 0 ? 'w' : 'a' });
       let writeError = null;
       out.on('error', function (e) { writeError = e; });
       try {
         while (true) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readChunk(reader, opened.ctrl, 60000);
           if (done) break;
           if (this.paused || this.cancelled) {
-            try { await reader.cancel(); } catch (e) { }
+            dropResponse(opened.ctrl, res);
             break;
           }
           const buf = Buffer.from(value);
+          if (part.got + buf.length > part.size) throw new Error('服务器返回的数据超出分片范围');
           part.got += buf.length;
           this.received += buf.length;
           const ok = out.write(buf);
@@ -320,6 +327,7 @@ class DownloadTask {
       } catch (e) {
         if (this.paused || this.cancelled) return;
         lastError = e;
+        if (!isRetryable(e)) break;
         if (attempt < 2) await delay(400 * Math.pow(2, attempt));
       }
     }
@@ -329,17 +337,27 @@ class DownloadTask {
   // 单连接下载（服务器不支持分段时使用）；暂停 / 断线后都从已收字节继续
   async singleOnce(tmp) {
     if (this.paused || this.cancelled) return;
-    const res = await this.fetchRange(this.received, '', 0);
-    if (!res.ok && res.status !== 206) throw new Error('下载请求失败（HTTP ' + res.status + '）');
+    const opened = await this.fetchRange(this.received, '', 0);
+    const res = opened.res;
+    // 已经下了一部分再续传时，服务器必须回 206；回 200 说明它忽略了 Range，
+    // 这时候继续追加会把整个文件重复写一遍，必须中止改为重新下载。
+    if (this.received > 0 && res.status !== 206) {
+      dropResponse(opened.ctrl, res);
+      throw new Error('服务器不支持断点续传（HTTP ' + res.status + '），请重新开始该任务');
+    }
+    if (!res.ok && res.status !== 206) {
+      dropResponse(opened.ctrl, res);
+      throw new Error('下载请求失败（HTTP ' + res.status + '）');
+    }
     const reader = res.body.getReader();
     const out = fs.createWriteStream(tmp, { flags: this.received === 0 ? 'w' : 'a' });
     let writeError = null;
     out.on('error', function (e) { writeError = e; });
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await readChunk(reader, opened.ctrl, 60000);
         if (done) break;
-        if (this.paused || this.cancelled) { try { await reader.cancel(); } catch (e) { } break; }
+        if (this.paused || this.cancelled) { dropResponse(opened.ctrl, res); break; }
         const buf = Buffer.from(value);
         this.received += buf.length;
         const writable = out.write(buf);
@@ -363,6 +381,7 @@ class DownloadTask {
       } catch (e) {
         if (this.paused || this.cancelled) return;
         lastError = e;
+        if (!isRetryable(e)) break;
         if (attempt < 2) await delay(400 * Math.pow(2, attempt));
       }
     }
@@ -435,12 +454,19 @@ class DownloadTask {
         url: this.url
       });
     } catch (e) {
-      if (this.cancelled) { this.status = 'cancelled'; this.error = ''; }
+      if (this.cancelled) {
+        this.status = 'cancelled';
+        this.error = '';
+        // 中断前已收的字节到这里都收尾完成，就地清理，避免留下 .xvd-tmp-* 残骸
+        cleanupDir(this.tmpDir);
+        releasePath(this.path);
+      }
       else if (this.paused) { this.status = 'paused'; }
       else { this.status = 'error'; this.error = friendlyError(e); }
       this.speed = 0;
-      this.tick(true);
+      // 先清临时目录再上报失败：界面显示「失败」时目录里不应再留半截 .xvd-tmp-*
       if (this.status === 'error') { cleanupDir(this.tmpDir); releasePath(this.path); }
+      this.tick(true);
     }
   }
 
@@ -465,10 +491,12 @@ class DownloadTask {
     this.cancelled = true;
     this.abortAll();
     this.status = 'cancelled';
+    this.speed = 0;
+    // 取消后立刻清一次：状态一变成「已取消」，目录里就不该再有半截分片。
+    // 写流还没关时 Windows 会 EBUSY 删不掉，这种情况交给 start() 收尾再删一遍。
+    cleanupDir(this.tmpDir);
+    if (!running.has(this.id)) releasePath(this.path);
     this.tick(true);
-    // 仍在跑的 start() 会在中断后自行清理；没有跑到一半的任务（排队 / 已暂停）就地清理，
-    // 避免在写流尚未关闭时删目录（Windows 上会 EBUSY 留下残骸）
-    if (!running.has(this.id)) { cleanupDir(this.tmpDir); releasePath(this.path); }
   }
 
   abortAll() {
@@ -477,9 +505,49 @@ class DownloadTask {
   }
 }
 
+function dropResponse(ctrl, res) {
+  // 不能 await body.cancel()：服务端还在推大体积响应时它会一直挂着，
+  // 任务就永远停在「下载中」。直接 abort 掉这次请求最干净。
+  if (ctrl) { try { ctrl.abort(); } catch (e) { } return; }
+  if (res && res.body && res.body.cancel) { try { res.body.cancel().catch(function () { }); } catch (e) { } }
+}
+
+// 读响应体的看门狗：连接活着但再也不发数据时（常见于被中间设备掐断），
+// reader.read() 会永久 pending，这里超时后 abort 掉请求并按错误重试。
+function readChunk(reader, ctrl, ms) {
+  return new Promise(function (resolve, reject) {
+    let settled = false;
+    const timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      try { ctrl.abort(); } catch (e) { }
+      reject(new Error('读取超时（' + Math.round(ms / 1000) + ' 秒没有收到数据）'));
+    }, ms);
+    reader.read().then(function (r) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(r);
+    }, function (e) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+}
+
 function cleanupDir(dir) {
   if (!dir) return;
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { }
+}
+
+// 服务器明确拒绝（4xx）或不遵守 Range 时重试没有意义，只会白等几轮退避
+function isRetryable(e) {
+  const msg = String((e && e.message) || '');
+  if (/HTTP 4\d\d/.test(msg)) return false;
+  if (/不支持断点续传|超出分片范围|未按分片返回/.test(msg)) return false;
+  return true;
 }
 
 function fmtSize(n) {
@@ -539,7 +607,8 @@ function addDownload(cfg) {
 /* ---------------- 历史 ---------------- */
 function addHistory(rec) {
   history.unshift(rec);
-  history = history.slice(0, 200);
+  // 内存里也截断：只写盘截断的话，长时间运行后内存会一直涨
+  if (history.length > 200) history.length = 200;
   saveHistory();
 }
 
@@ -603,7 +672,15 @@ ipcMain.handle('xvd:parse', async function (e, input) {
   try { const tweet = await parseTweet(input); return ok({ tweet: tweet }); }
   catch (err) { return fail((err && err.message) || '解析失败', (err && err.code) || 'PARSE_FAIL'); }
 });
-ipcMain.handle('xvd:history', function () { return ok({ history: history }); });
+ipcMain.handle('xvd:history', function () {
+  // 带上文件是否还在：用户手动删掉 / 清理下载目录后，记录页不应再假装能打开
+  const list = history.map(function (h) {
+    let missing = true;
+    try { missing = !h.path || !fs.existsSync(h.path); } catch (e) { missing = true; }
+    return Object.assign({}, h, { missing: missing });
+  });
+  return ok({ history: list });
+});
 ipcMain.handle('xvd:history-clear', function () { history = []; saveHistory(); return ok({}); });
 ipcMain.handle('xvd:history-remove', function (e, id) {
   history = history.filter(function (h) { return h.id !== id; });
