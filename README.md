@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.3-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.3/XDownloader-Setup-1.0.3-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.3-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.3/XDownloader-1.0.3-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.4-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.4/XDownloader-Setup-1.0.4-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.4-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.4/XDownloader-1.0.4-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.3](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.3)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.4](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.4)。
 
 ## 使用
 
@@ -53,7 +53,7 @@ npm run smoke     # 端到端冒烟（本地 mock，无需真实网络）
 npm run dist:win  # 打包 Windows 安装包与便携版
 ```
 
-端到端冒烟会在临时目录启动一个本地 mock 服务，模拟解析接口与视频 CDN，校验分片下载的字节一致性、取消清理、批量下载与设置页，截图输出在 `artifacts/`。
+端到端冒烟会在临时目录启动一个本地 mock 服务，模拟解析接口与视频 CDN，校验分片下载的字节一致性、取消清理、批量下载、设置页，以及单连接续传、忽略 Range 重下、暂停后继续，截图输出在 `artifacts/`。
 
 ## 已知限制
 
@@ -64,6 +64,25 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.4（2026-12-06）
+
+发布页：[v1.0.4](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.4)
+
+- 分片合并改为先写临时文件、核对总长后再改名：中途失败不会再在下载目录留下「名字正常、内容残缺」的 mp4
+- 服务器忽略 Range 且单连接中途断线时自动清空重下；此前直接报「不支持断点续传」让用户从头再来
+- 服务端提前收流（字节不够但没报错）现在续传补齐，不再整个任务判失败
+- 修掉磁盘写满时 `drain` 永不触发、`end()` 永不回调导致任务永久卡在「下载中」
+- 暂停后立刻点继续不再并发启动两轮下载、误报「下载不完整」并删掉已下的分片
+- 暂停 / 取消可以立刻掐断正在推流的连接，不用等下一个数据块
+- 服务器回 206 却 0 字节时直接报错，不再原地无限重发请求
+- 探测阶段校验 HTTP 状态，403 / 404 / 410 提示「链接可能已过期」，不会把错误页当成视频体积
+- 网络类错误（DNS、代理、连接重置）统一转成可照着操作的提示
+- 队列卡片改为原地更新，修掉进度刷新时「暂停」按钮被替换、点击丢失的问题
+- 图片按 `?format=` 保存为真实扩展名（png / webp 不再一律存成 jpg）
+- 单实例锁：双开只会聚焦已有窗口，避免两个进程同时覆盖设置与下载记录
+- 启动时清理超过 24 小时的 `.xvd-tmp-*` / `.xvd-merge` 残留（崩溃或强杀留下的）
+- 打包流程新增守卫：缺 wine 直接拦下，产出空壳包或 asar 缺模块时报错，不再可能发出 230 KB 的坏安装包
 
 ### 1.0.3（2026-12-06）
 

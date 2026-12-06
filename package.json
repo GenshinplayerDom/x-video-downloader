@@ -1,6 +1,6 @@
 {
   "name": "x-video-downloader-client",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "X 视频下载器 · 独立桌面端（支持 X / Twitter 推文视频与图片）",
   "main": "main.js",
   "author": "GenshinplayerDom",
@@ -10,7 +10,7 @@
     "test": "node --test tests/*.test.cjs",
     "check": "node scripts/check.cjs",
     "smoke": "node scripts/smoke.cjs",
-    "dist:win": "npm run check && electron-builder --win --publish never",
+    "dist:win": "npm run check && node scripts/build-guard.cjs before && electron-builder --win --publish never && node scripts/build-guard.cjs after",
     "pack:win": "npm run check && electron-builder --win --dir"
   },
   "build": {

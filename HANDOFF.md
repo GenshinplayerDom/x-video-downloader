@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.3 |
-| 单测 `npm test` | 14/14 通过 |
+| 版本 | 1.0.4 |
+| 单测 `npm test` | 16/16 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
-| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「记录文件被删 → 标记缺失」用例） |
-| Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版（需 wine + wine32，本机缺 wine 时 NSIS 阶段会退化成 230 KB 空壳） |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.3> |
+| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失」用例） |
+| Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版；已内置 `scripts/build-guard.cjs`：缺 wine 直接拦下，产出空壳包 / asar 缺模块时报错 |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.4> |
 
-产物：`dist/XDownloader-Setup-1.0.3-x64.exe`、`dist/XDownloader-1.0.3-x64-portable.exe`。
+产物：`dist/XDownloader-Setup-1.0.4-x64.exe`、`dist/XDownloader-1.0.4-x64-portable.exe`。
 
 ## 目录结构
 
@@ -24,8 +24,9 @@
 - `index.html` / `styles.css` / `app.js`：渲染进程，深色为默认，浅色可切换。
 - `lib/core.js`：纯逻辑（链接解析、画质归一、文件名清洗、体积估算、记录 ID），被单测直接引用。
 - `lib/naming.js`：文件名分配（同名递增、预留集合、500 个用满后时间戳兜底），被单测直接引用。
-- `tests/core.test.cjs`：11 个用例（含 Range 响应校验、emoji 安全截断）。
+- `tests/core.test.cjs`：13 个用例（含 Range 响应校验、emoji 安全截断、图片扩展名推断）。
 - `scripts/check.cjs`：语法、文件清单、版本号一致性、**打包清单是否覆盖所有本地 require**。
+- `scripts/build-guard.cjs`：打包前后守卫（wine 是否可用、产物体积、asar 内是否含主进程与 lib 模块）。
 - `scripts/smoke.cjs`：本地 mock 服务同时充当解析 API 与视频 CDN。
 - `icon.ico` / `icon.png`：应用图标（脚本绘制，非位图素材）。
 

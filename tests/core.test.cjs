@@ -106,6 +106,25 @@ test('fromSyndication 的图片取原图而非中等尺寸', function () {
   assert.equal(t.photos[0].thumb, 'https://pbs.twimg.com/media/x.jpg', '缩略图保留轻量地址');
 });
 
+test('photoExt 按 format 参数推断扩展名，不把 png / webp 一律存成 jpg', function () {
+  assert.equal(core.photoExt('https://pbs.twimg.com/media/abc?format=png&name=orig'), '.png');
+  assert.equal(core.photoExt('https://pbs.twimg.com/media/abc?format=webp&name=orig'), '.webp');
+  assert.equal(core.photoExt('https://pbs.twimg.com/media/abc?format=jpeg&name=orig'), '.jpg');
+  assert.equal(core.photoExt('https://pbs.twimg.com/media/abc.png'), '.png');
+  assert.equal(core.photoExt(''), '.jpg');
+});
+
+test('解析结果里的图片带扩展名，供文件名直接使用', function () {
+  const t = core.fromFx({
+    tweet: {
+      id: '444',
+      media: { photos: [{ url: 'https://pbs.twimg.com/media/q?format=png&name=small', width: 100, height: 100 }] }
+    }
+  });
+  assert.equal(t.photos[0].ext, '.png');
+  assert.match(t.photos[0].url, /name=orig$/, '下载地址仍取原图');
+});
+
 test('safeName 过滤非法字符并限长', function () {
   assert.equal(core.safeName('  a/b:c*?  '), 'a b c');
   const long = core.safeName('x'.repeat(200));

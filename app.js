@@ -166,7 +166,7 @@
     const author = (tweet.author && tweet.author.screenName) ? '@' + tweet.author.screenName : 'x';
     const snip = textSnippet(tweet.text);
     const idx = (tweet.videos && tweet.videos.length > 1) ? ' p' + (media.index || index || 1) : '';
-    const ext = media.kind === 'photo' ? '.jpg' : '.mp4';
+    const ext = (variant && variant.ext) || (media.kind === 'photo' ? '.jpg' : '.mp4');
     const idPart = (state.settings && state.settings.nameWithId) ? ' [' + tweet.id + ']' : '';
     return (safeName(author + ' - ' + snip + idx) + idPart + ext);
   }
@@ -266,7 +266,7 @@
         '<div class="media-actions"><button type="button" class="btn primary dl-photo">下载图片</button></div>';
       list.appendChild(row);
       row.querySelector('.dl-photo').addEventListener('click', function () {
-        startDownload(tweet, { kind: 'photo', index: i + 1, thumb: photo.thumb }, { url: photo.url, kind: 'jpg' }, i);
+        startDownload(tweet, { kind: 'photo', index: i + 1, thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i);
       });
     });
 
@@ -345,7 +345,7 @@
       queued += 1;
     });
     t.photos.forEach(function (photo, i) {
-      startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg' }, i);
+      startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i);
       queued += 1;
     });
     if (!queued) toast('没有可下载的媒体', 'warn');
@@ -365,6 +365,74 @@
     return task.status;
   }
 
+  // 卡片的按钮组合只跟状态有关，状态没变就不该重建按钮
+  function statusKey(task) {
+    if (task.status === 'downloading' || task.status === 'queued') return 'run';
+    if (task.status === 'paused') return 'paused';
+    if (task.status === 'done') return 'done';
+    if (task.status === 'error') return 'error';
+    return 'idle';
+  }
+
+  function buildQueueCard() {
+    const card = document.createElement('div');
+    card.className = 'queue-card';
+    card.innerHTML =
+      '<div class="queue-top">' +
+        '<img class="queue-thumb" alt="" hidden>' +
+        '<div class="queue-title">' +
+          '<div class="queue-name"></div>' +
+          '<div class="queue-status"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="queue-bar"><div class="queue-bar-fill" style="width:0%"></div></div>' +
+      '<div class="queue-btns"></div>';
+    return card;
+  }
+
+  function renderQueueButtons(card, task) {
+    const btns = card.querySelector('.queue-btns');
+    btns.innerHTML = '';
+    const addBtn = function (label, cls, fn) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn ghost' + (cls ? ' ' + cls : '');
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      btns.appendChild(b);
+    };
+    if (task.status === 'downloading' || task.status === 'queued') addBtn('暂停', '', function () { api.downloadPause(task.id); });
+    if (task.status === 'paused') addBtn('继续', 'primary', function () { api.downloadResume(task.id); });
+    if (['queued', 'downloading', 'paused'].includes(task.status)) addBtn('取消', 'danger', function () { api.downloadCancel(task.id); });
+    if (task.status === 'done') {
+      addBtn('打开文件', 'primary', function () { api.openFile(task.path); });
+      addBtn('所在文件夹', '', function () { api.reveal(task.path); });
+    }
+    if (task.status === 'error') addBtn('移除', 'danger', function () { delete state.tasks[task.id]; renderQueue(); });
+  }
+
+  function updateQueueCard(card, task) {
+    const thumb = card.querySelector('.queue-thumb');
+    if (task.thumb) {
+      if (thumb.getAttribute('src') !== task.thumb) thumb.setAttribute('src', task.thumb);
+      thumb.hidden = false;
+    } else {
+      thumb.hidden = true;
+    }
+    const name = card.querySelector('.queue-name');
+    name.textContent = task.filename || '视频任务';
+    name.title = task.filename || '';
+    const pct = task.total ? Math.min(100, Math.floor(task.received * 100 / task.total)) : (task.status === 'done' ? 100 : 0);
+    card.querySelector('.queue-bar-fill').style.width = pct + '%';
+    const st = card.querySelector('.queue-status');
+    st.textContent = statusText(task);
+    st.className = 'queue-status' + (task.status === 'done' ? ' done' : (task.status === 'error' ? ' error' : (task.status === 'paused' ? ' paused' : '')));
+    const key = statusKey(task);
+    if (card.dataset.btns !== key) { card.dataset.btns = key; renderQueueButtons(card, task); }
+  }
+
+  // 原地更新而不是整块重建：以前每 250ms 就把整个列表 innerHTML 重写一遍，
+  // 正在点的「暂停」按钮会在 mousedown 与 mouseup 之间被换掉，点击直接丢失
   function renderQueue() {
     const list = $('queue-list');
     const ids = Object.keys(state.tasks);
@@ -375,41 +443,16 @@
     $('queue-badge').hidden = activeCount === 0;
     $('queue-badge').textContent = String(activeCount);
 
-    list.innerHTML = '';
-    tasks.slice().reverse().forEach(function (task) {
-      const card = document.createElement('div');
-      card.className = 'queue-card';
-      const pct = task.total ? Math.min(100, Math.floor(task.received * 100 / task.total)) : (task.status === 'done' ? 100 : 0);
-      const statusCls = task.status === 'done' ? 'done' : (task.status === 'error' ? 'error' : (task.status === 'paused' ? 'paused' : ''));
-      card.innerHTML =
-        '<div class="queue-top">' +
-          (task.thumb ? '<img class="queue-thumb" alt="" src="' + esc(task.thumb) + '">' : '') +
-          '<div class="queue-title">' +
-            '<div class="queue-name" title="' + esc(task.filename || '') + '">' + esc(task.filename || '视频任务') + '</div>' +
-            '<div class="queue-status ' + statusCls + '">' + esc(statusText(task)) + '</div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="queue-bar"><div class="queue-bar-fill" style="width:' + pct + '%"></div></div>' +
-        '<div class="queue-btns"></div>';
-
-      const btns = card.querySelector('.queue-btns');
-      const addBtn = function (label, cls, fn) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'btn ghost' + (cls ? ' ' + cls : '');
-        b.textContent = label;
-        b.addEventListener('click', fn);
-        btns.appendChild(b);
-      };
-      if (task.status === 'downloading' || task.status === 'queued') addBtn('暂停', '', function () { api.downloadPause(task.id); });
-      if (task.status === 'paused') addBtn('继续', 'primary', function () { api.downloadResume(task.id); });
-      if (['queued', 'downloading', 'paused'].includes(task.status)) addBtn('取消', 'danger', function () { api.downloadCancel(task.id); });
-      if (task.status === 'done') {
-        addBtn('打开文件', 'primary', function () { api.openFile(task.path); });
-        addBtn('所在文件夹', '', function () { api.reveal(task.path); });
-      }
-      if (task.status === 'error') addBtn('移除', 'danger', function () { delete state.tasks[task.id]; renderQueue(); });
-      list.appendChild(card);
+    const existing = new Map();
+    Array.from(list.children).forEach(function (el) { existing.set(el.dataset.id, el); });
+    ids.slice().reverse().forEach(function (id, idx) {
+      let card = existing.get(id);
+      if (!card) { card = buildQueueCard(); card.dataset.id = id; existing.set(id, card); }
+      updateQueueCard(card, state.tasks[id]);
+      if (list.children[idx] !== card) list.insertBefore(card, list.children[idx] || null);
+    });
+    Array.from(list.children).forEach(function (el) {
+      if (!state.tasks[el.dataset.id]) el.remove();
     });
   }
 
@@ -523,7 +566,7 @@
       });
       // 与「全部下载」保持一致的媒体范围：勾选一条推文就把它的图片一起带走
       t.photos.forEach(function (photo, i) {
-        startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg' }, i);
+        startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i);
         n += 1;
       });
     });
@@ -657,7 +700,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.3';
+    $('version-text').textContent = 'X 视频下载器 v1.0.4';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

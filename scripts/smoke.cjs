@@ -28,12 +28,19 @@ fs.mkdirSync(ART, { recursive: true });
 const HIGH = Buffer.alloc(8 * 1000 * 1000, 0x41); // 8MB：触发分片多线程
 const SLOW = Buffer.alloc(2 * 1000 * 1000, 0x42); // 2MB：服务端限速，便于测试取消
 const PHOTO = Buffer.alloc(180 * 1000, 0x43);
+const SMALL = Buffer.alloc(3 * 1000 * 1000, 0x44); // 3MB：<6MB 走单连接，用于测「单连接断线续传」
+const NORANGE = Buffer.alloc(2 * 1000 * 1000, 0x45); // 2MB：忽略 Range + 中途断线，必须清空重下
+const PAUSE = Buffer.alloc(8 * 1000 * 1000, 0x46); // 8MB：限速，用于测暂停 / 继续
 const HIGH_MD5 = crypto.createHash('md5').update(HIGH).digest('hex');
 const PHOTO_MD5 = crypto.createHash('md5').update(PHOTO).digest('hex');
+const SMALL_MD5 = crypto.createHash('md5').update(SMALL).digest('hex');
+const NORANGE_MD5 = crypto.createHash('md5').update(NORANGE).digest('hex');
+const PAUSE_MD5 = crypto.createHash('md5').update(PAUSE).digest('hex');
 
 const TWEET_ID = '1234567890123456789';
 const TWEET_ID_2 = '2234567890123456789';
 const TWEET_ID_BAD = '3234567890123456789'; // 专用：其媒体 CDN 忽略 Range
+const TWEET_ID_EDGE = '4234567890123456789'; // 专用：单连接续传 / 忽略 Range / 暂停继续
 
 function tweetJson(id, base) {
   const data = {
@@ -80,6 +87,25 @@ function tweetJson(id, base) {
       photos: []
     };
   }
+  if (id === TWEET_ID_EDGE) {
+    data.tweet.media = {
+      videos: [
+        {
+          type: 'video', thumbnail_url: base + '/thumb1.jpg', duration: 6,
+          variants: [{ url: base + '/media/small-drop.mp4', bitrate: 900000, content_type: 'video/mp4', width: 640, height: 360 }]
+        },
+        {
+          type: 'video', thumbnail_url: base + '/thumb2.jpg', duration: 4,
+          variants: [{ url: base + '/media/norange.mp4', bitrate: 800000, content_type: 'video/mp4', width: 640, height: 360 }]
+        },
+        {
+          type: 'video', thumbnail_url: base + '/thumb1.jpg', duration: 8,
+          variants: [{ url: base + '/media/pause.mp4', bitrate: 1000000, content_type: 'video/mp4', width: 640, height: 360 }]
+        }
+      ],
+      photos: []
+    };
+  }
   return data;
 }
 
@@ -104,6 +130,8 @@ function sendRange(req, res, buf, filePath) {
 
 let dropOnce = true;
 let dropCount = 0;
+let dropSmallOnce = true;
+let dropNoRangeOnce = true;
 const server = http.createServer(function (req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -134,6 +162,59 @@ const server = http.createServer(function (req, res) {
     return sendRange(req, res, HIGH);
   }
   if (url.pathname === '/media/high-480.mp4') return sendRange(req, res, HIGH.subarray(0, 1000));
+  // 单连接（<6MB）场景：首次拉流中途断线，客户端应从已收字节续传而不是从头重来
+  if (url.pathname === '/media/small-drop.mp4') {
+    const range = String(req.headers.range || '');
+    if (dropSmallOnce && /^bytes=0-\d+$/.test(range) && !/^bytes=0-0$/.test(range)) {
+      dropSmallOnce = false;
+      const total = SMALL.length;
+      res.writeHead(206, {
+        'content-type': 'application/octet-stream',
+        'content-range': 'bytes 0-' + (total - 1) + '/' + total,
+        'content-length': String(total),
+        'accept-ranges': 'bytes'
+      });
+      res.write(SMALL.subarray(0, 900000), function () { setTimeout(function () { res.destroy(); }, 10); });
+      return;
+    }
+    return sendRange(req, res, SMALL);
+  }
+  // 忽略 Range 的 CDN（只回 200 全量）+ 中途断线：
+  // 客户端必须先清空已写内容再从头下，绝不能把整份文件再追加一遍
+  if (url.pathname === '/media/norange.mp4') {
+    const range = String(req.headers.range || '');
+    if (dropNoRangeOnce && !/^bytes=0-0$/.test(range)) {
+      dropNoRangeOnce = false;
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(NORANGE.length) });
+      res.write(NORANGE.subarray(0, 600000), function () { setTimeout(function () { res.destroy(); }, 10); });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(NORANGE.length), 'accept-ranges': 'bytes' });
+    res.end(NORANGE);
+    return;
+  }
+  // 限速 1 MB/s，留出点「暂停」的时间
+  if (url.pathname === '/media/pause.mp4') {
+    const range = req.headers.range;
+    const m = range ? /bytes=(\d+)-(\d*)/.exec(range) : null;
+    const start = m ? Number(m[1]) : 0;
+    const end = m && m[2] ? Number(m[2]) : PAUSE.length - 1;
+    res.writeHead(m ? 206 : 200, {
+      'content-type': 'application/octet-stream',
+      'accept-ranges': 'bytes',
+      'content-length': String(end - start + 1),
+      ...(m ? { 'content-range': 'bytes ' + start + '-' + end + '/' + PAUSE.length } : {})
+    });
+    let pos = start;
+    const timer = setInterval(function () {
+      if (pos > end) { clearInterval(timer); res.end(); return; }
+      const chunk = PAUSE.subarray(pos, Math.min(end + 1, pos + 32768));
+      pos += chunk.length;
+      res.write(chunk);
+    }, 30);
+    req.on('close', function () { clearInterval(timer); });
+    return;
+  }
   if (url.pathname === '/media/range-broken.mp4') {
     // 模拟忽略 Range 的 CDN：任何请求都回 200 + 整个文件。
     // 客户端必须拒绝，否则会把整份内容追加进单个分片，合出体积翻倍的坏文件。
@@ -202,11 +283,19 @@ function md5File(p) {
   };
 
   const waitDone = async function (count) {
-    await page.waitForFunction((n) => {
-      const cards = [...document.querySelectorAll('#queue-list .queue-card')];
-      const done = cards.filter((c) => /完成/.test(c.querySelector('.queue-status').textContent)).length;
-      return done >= n;
-    }, count, { timeout: 60000 });
+    try {
+      await page.waitForFunction((n) => {
+        const cards = [...document.querySelectorAll('#queue-list .queue-card')];
+        const done = cards.filter((c) => /完成/.test(c.querySelector('.queue-status').textContent)).length;
+        return done >= n;
+      }, count, { timeout: 60000 });
+    } catch (e) {
+      // 卡住时把每个任务的状态打出来，否则只看到一句 timeout，根本不知道卡在哪
+      const statuses = await page.evaluate(() => [...document.querySelectorAll('#queue-list .queue-card')]
+        .map((c) => (c.querySelector('.queue-name') || {}).textContent + ' → ' + (c.querySelector('.queue-status') || {}).textContent));
+      console.error('[smoke] 等待 ' + count + ' 个任务完成超时，当前队列：\n  ' + statuses.join('\n  '));
+      throw e;
+    }
   };
 
   // 1) 单条解析与渲染
@@ -294,6 +383,56 @@ function md5File(p) {
   assert.ok(badSizes.every((s) => s <= HIGH.length), '不应出现体积翻倍的损坏文件');
   await shot('03b-range-reject');
   await page.click('#queue-close');
+
+  // 5.6) 边界用例：单连接续传 / 忽略 Range 重下 / 暂停后继续
+  await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID_EDGE);
+  await page.click('#parse-btn');
+  await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal(await page.locator('.media-row').count(), 3, '边界推文应有 3 个视频');
+
+  const mp4Set = function () { return new Set(fs.readdirSync(DL).filter((n) => n.endsWith('.mp4'))); };
+  const addedMp4 = function (before) { return fs.readdirSync(DL).filter((n) => n.endsWith('.mp4') && !before.has(n)); };
+  const firstCard = function () { return page.locator('#queue-list .queue-card').first(); };
+
+  // 5.6a 单连接（3 MB）中途断线：应续传，且不重复写入
+  let beforeSet = mp4Set();
+  await page.locator('.media-row').nth(0).locator('.dl-one').click();
+  await waitDone(9);
+  let added = addedMp4(beforeSet);
+  assert.equal(added.length, 1, '单连接任务应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
+  assert.equal(md5File(path.join(DL, added[0])), SMALL_MD5, '单连接断线续传后字节应与源一致');
+  await page.click('#queue-close');
+
+  // 5.6b 服务器忽略 Range + 中途断线：必须清空重下，不能把整份文件追加两遍
+  beforeSet = mp4Set();
+  await page.locator('.media-row').nth(1).locator('.dl-one').click();
+  await waitDone(10);
+  added = addedMp4(beforeSet);
+  assert.equal(added.length, 1, '忽略 Range 的任务应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
+  assert.equal(md5File(path.join(DL, added[0])), NORANGE_MD5, '忽略 Range 断线后应从头重下且字节一致');
+  await page.click('#queue-close');
+
+  // 5.6c 下载中暂停 → 继续：进度保留、字节一致、任务不能卡住或报「下载不完整」
+  beforeSet = mp4Set();
+  await page.locator('.media-row').nth(2).locator('.dl-one').click();
+  await page.waitForFunction(() => {
+    const card = document.querySelector('#queue-list .queue-card');
+    return card && /下载中/.test(card.querySelector('.queue-status').textContent);
+  }, null, { timeout: 15000 });
+  await firstCard().locator('button:has-text("暂停")').click();
+  await page.waitForFunction(() => {
+    const card = document.querySelector('#queue-list .queue-card');
+    return card && /已暂停/.test(card.querySelector('.queue-status').textContent);
+  }, null, { timeout: 15000 });
+  await firstCard().locator('button:has-text("继续")').click();
+  await waitDone(11);
+  added = addedMp4(beforeSet);
+  assert.equal(added.length, 1, '暂停后继续应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
+  assert.equal(md5File(path.join(DL, added[0])), PAUSE_MD5, '暂停后继续的字节应与源一致');
+  await page.click('#queue-close');
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '边界用例后不应留下临时目录');
+  assert.ok(!fs.readdirSync(DL).some((n) => n.endsWith('.xvd-merge')), '合并临时文件应被改名或清理');
+
   // 6) 设置页与主题
   await page.click('.tab[data-page="settings"]');
   await page.waitForTimeout(300);
@@ -326,7 +465,7 @@ function md5File(p) {
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   await app.close();
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);
