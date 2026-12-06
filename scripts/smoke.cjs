@@ -89,6 +89,8 @@ function sendRange(req, res, buf, filePath) {
   res.end(buf.subarray(start, end + 1));
 }
 
+let dropOnce = true;
+let dropCount = 0;
 const server = http.createServer(function (req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -98,7 +100,26 @@ const server = http.createServer(function (req, res) {
     res.end(JSON.stringify(tweetJson(/^\d+$/.test(id) ? id : TWEET_ID, base)));
     return;
   }
-  if (url.pathname === '/media/high.mp4') return sendRange(req, res, HIGH);
+  // 故意在第一个分片的中途掐断一次连接，验证主进程会自动从已收字节重试：
+  // 只用 bytes=0-0 的探测请求不受影响，重试后最终字节必须仍与源文件一致。
+  if (url.pathname === '/media/high.mp4') {
+    const range = String(req.headers.range || '');
+    if (dropOnce && /^bytes=0-\d+$/.test(range) && !/^bytes=0-0$/.test(range)) {
+      dropOnce = false;
+      dropCount += 1;
+      console.log('[smoke] 已模拟一次断线，等待客户端自动重试…');
+      const total = HIGH.length;
+      res.writeHead(206, {
+        'content-type': 'application/octet-stream',
+        'content-range': 'bytes 0-' + (total - 1) + '/' + total,
+        'content-length': String(total),
+        'accept-ranges': 'bytes'
+      });
+      res.write(HIGH.subarray(0, 120000), function () { setTimeout(function () { res.destroy(); }, 10); });
+      return;
+    }
+    return sendRange(req, res, HIGH);
+  }
   if (url.pathname === '/media/high-480.mp4') return sendRange(req, res, HIGH.subarray(0, 1000));
   if (url.pathname === '/media/photo.jpg') return sendRange(req, res, PHOTO);
   if (url.pathname === '/media/slow.mp4') {
@@ -251,6 +272,7 @@ function md5File(p) {
   assert.ok(histNames.every((n) => n.trim().length > 0), '历史记录应有文件名');
   await shot('05-history');
 
+  assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   await app.close();
   server.close();
   console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 全链路通过');

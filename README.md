@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.0-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.0/XDownloader-Setup-1.0.0-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.0-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.0/XDownloader-1.0.0-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.1-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.1/XDownloader-Setup-1.0.1-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.1-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.1/XDownloader-1.0.1-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.0](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.0)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.1](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.1)。
 
 ## 使用
 
@@ -64,6 +64,16 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.1（2026-12-06）
+
+发布页：[v1.0.1](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.1)
+
+- 断线自动重试：分片 / 单连接下载遇连接中断、超时、5xx 时指数退避重试 3 次，并从已接收字节续拉（此前一次抖动即整任务失败）
+- 图片原图：官方 syndication 源的图片地址补 `?name=orig`，不再落中等尺寸
+- 任务失败或取消后释放文件名预留，重新下载不再出现 ` (1)` 后缀
+- 取消下载不再于写流未关闭时删临时目录，避免 Windows 上 EBUSY 残留
+- 退出应用时中断所有任务并清理 `.xvd-tmp-*` 半成品目录
 
 ### 1.0.0（2026-12-04）
 

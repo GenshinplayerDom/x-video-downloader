@@ -87,6 +87,25 @@ test('fromSyndication 支持官方结构', function () {
   assert.equal(t.photos.length, 1);
 });
 
+test('originalPhotoUrl 统一补成原图规格', function () {
+  assert.equal(core.originalPhotoUrl('https://pbs.twimg.com/media/abc.jpg'), 'https://pbs.twimg.com/media/abc.jpg?name=orig');
+  assert.equal(core.originalPhotoUrl('https://pbs.twimg.com/media/abc.jpg?name=small'), 'https://pbs.twimg.com/media/abc.jpg?name=orig');
+  assert.equal(core.originalPhotoUrl('https://pbs.twimg.com/media/abc.jpg?format=jpg&name=medium'), 'https://pbs.twimg.com/media/abc.jpg?format=jpg&name=orig');
+  assert.equal(core.originalPhotoUrl(''), '');
+  assert.equal(core.originalPhotoUrl('not-a-url'), 'not-a-url');
+});
+
+test('fromSyndication 的图片取原图而非中等尺寸', function () {
+  const data = {
+    id_str: '333',
+    user: { screen_name: 'c' },
+    mediaDetails: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/x.jpg', original_info: { width: 2048, height: 1365 } }]
+  };
+  const t = core.fromSyndication(data);
+  assert.match(t.photos[0].url, /name=orig$/, '下载地址应为原图');
+  assert.equal(t.photos[0].thumb, 'https://pbs.twimg.com/media/x.jpg', '缩略图保留轻量地址');
+});
+
 test('safeName 过滤非法字符并限长', function () {
   assert.equal(core.safeName('  a/b:c*?  '), 'a b c');
   const long = core.safeName('x'.repeat(200));

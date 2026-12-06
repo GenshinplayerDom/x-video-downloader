@@ -8,12 +8,12 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.0 |
-| 单测 `npm test` | 7/7 通过 |
+| 版本 | 1.0.1 |
+| 单测 `npm test` | 9/9 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
-| 端到端 `npm run smoke` | 通过（本地 mock，无需真实网络） |
+| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版（需 wine + wine32，本机缺 wine 时 NSIS 阶段会退化成 230 KB 空壳） |
-| GitHub 仓库 / Release | 已发布 <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.0> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.1> |
 
 产物：`dist/XDownloader-Setup-1.0.0-x64.exe`（99.7 MB）、`dist/XDownloader-1.0.0-x64-portable.exe`（99.4 MB）。
 
@@ -34,6 +34,9 @@
 - 分片策略：探测到总长 > 6 MB 且线程数 > 1 时按 Range 切片并发拉取，否则单连接；暂停/取消用 `AbortController`。
 - 文件名格式：`@用户名 - 正文片段 [pN] [推文ID].mp4`；重名自动 `(1)(2)`，并有一份**已分配未落盘**的路径保留表，防止并发任务抢到同名。
 - 下载请求**不要**带 `referer: https://x.com/`：Chromium 会把跨域 Referer 判为非法并直接 `ERR_BLOCKED_BY_CLIENT`，这是 1.0.0 修掉的坑。
+- 分片下载有 3 次重试（400ms→800ms 退避），重试从 `part.got` 续拉；`chunkOnce` / `singleOnce` 才是一次请求的边界，别把重试写进它们内部。
+- 任务结束必须 `releasePath(this.path)`，否则失败一次后同名下载会带 ` (1)` 后缀。
+- 取消时不立即删临时目录：等 `start()` 收尾再删，Windows 上写流未关闭时删目录会 EBUSY。
 - 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
 
 ## 已知限制

@@ -32,6 +32,8 @@ const downloads = new Map();
 let downloadSeq = 0;
 const running = new Set();
 
+function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
 /* ---------------- 基础路径与 JSON 存储 ---------------- */
 function dataDir() { return app.getPath('userData'); }
 function settingsFile() { return path.join(dataDir(), 'settings.json'); }
@@ -157,6 +159,12 @@ function uniquePath(dir, filename) {
   return candidate;
 }
 
+// 任务结束（成功 / 失败 / 取消）后释放文件名预留：
+// 否则失败一次之后，同一条推文再下载就会莫名带上 " (1)" 后缀。
+function releasePath(p) {
+  if (p) reservedPaths.delete(p);
+}
+
 function emit(id, patch) {
   if (!win || win.isDestroyed()) return;
   const task = downloads.get(id);
@@ -245,24 +253,20 @@ class DownloadTask {
     }
   }
 
-  async partLoop(part, round) {
-    const tmp = path.join(this.tmpDir, 'part' + part.index + '.tmp');
+  // 一次分片请求：从 part.got 继续拉到分片末尾。网络中断时把已收字节留在 part.got 里，
+  // 由上层重试接着拉，不会因为一次抖动就丢掉整个分片甚至整个任务。
+  async chunkOnce(part, tmp) {
     while (part.got < part.size) {
       if (this.paused || this.cancelled) return;
       const start = part.start + part.got;
       const end = part.start + part.size - 1;
-      let res;
-      try {
-        res = await this.fetchRange(start, end, round);
-      } catch (e) {
-        if (this.paused || this.cancelled) return;
-        throw e;
-      }
-      if (!res.ok || res.status === 416) {
-        throw new Error('分片请求失败（HTTP ' + res.status + '）');
-      }
+      const res = await this.fetchRange(start, end, 0);
+      if (res.status === 416 && part.got >= part.size) return;
+      if (!res.ok) throw new Error('分片请求失败（HTTP ' + res.status + '）');
       const reader = res.body.getReader();
       const out = fs.createWriteStream(tmp, { flags: part.got === 0 ? 'w' : 'a' });
+      let writeError = null;
+      out.on('error', function (e) { writeError = e; });
       try {
         while (true) {
           const { done, value } = await reader.read();
@@ -276,23 +280,43 @@ class DownloadTask {
           this.received += buf.length;
           const ok = out.write(buf);
           if (!ok) await new Promise(function (r) { out.once('drain', r); });
+          if (writeError) throw writeError;
           this.tick();
         }
       } finally {
         await new Promise(function (r) { out.end(r); });
       }
+      if (writeError) throw writeError;
       if (this.paused || this.cancelled) return;
     }
   }
 
-  // 单连接下载（服务器不支持分段时使用）；暂停后从已收字节继续
-  async singleLoop() {
-    const tmp = path.join(this.tmpDir, 'single.tmp');
+  // 分片重试：连接中断 / 5xx / 超时都按指数退避重试 3 次，仍失败才让任务失败
+  async partLoop(part, round) {
+    const tmp = path.join(this.tmpDir, 'part' + part.index + '.tmp');
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await this.chunkOnce(part, tmp);
+        return;
+      } catch (e) {
+        if (this.paused || this.cancelled) return;
+        lastError = e;
+        if (attempt < 2) await delay(400 * Math.pow(2, attempt));
+      }
+    }
+    throw lastError;
+  }
+
+  // 单连接下载（服务器不支持分段时使用）；暂停 / 断线后都从已收字节继续
+  async singleOnce(tmp) {
     if (this.paused || this.cancelled) return;
     const res = await this.fetchRange(this.received, '', 0);
     if (!res.ok && res.status !== 206) throw new Error('下载请求失败（HTTP ' + res.status + '）');
     const reader = res.body.getReader();
     const out = fs.createWriteStream(tmp, { flags: this.received === 0 ? 'w' : 'a' });
+    let writeError = null;
+    out.on('error', function (e) { writeError = e; });
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -302,11 +326,29 @@ class DownloadTask {
         this.received += buf.length;
         const writable = out.write(buf);
         if (!writable) await new Promise(function (r) { out.once('drain', r); });
+        if (writeError) throw writeError;
         this.tick();
       }
     } finally {
       await new Promise(function (r) { out.end(r); });
     }
+    if (writeError) throw writeError;
+  }
+
+  async singleLoop() {
+    const tmp = path.join(this.tmpDir, 'single.tmp');
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await this.singleOnce(tmp);
+        return;
+      } catch (e) {
+        if (this.paused || this.cancelled) return;
+        lastError = e;
+        if (attempt < 2) await delay(400 * Math.pow(2, attempt));
+      }
+    }
+    throw lastError;
   }
 
   async mergeParts() {
@@ -348,7 +390,7 @@ class DownloadTask {
       if (this.parts.length) await Promise.all(this.parts.map((p) => this.partLoop(p, 0)));
       else await this.singleLoop();
       if (this.paused) { this.status = 'paused'; this.tick(true); return; }
-      if (this.cancelled) { this.status = 'cancelled'; this.tick(true); return; }
+      if (this.cancelled) { this.status = 'cancelled'; this.tick(true); cleanupDir(this.tmpDir); releasePath(this.path); return; }
       if (this.total && this.received < this.total) throw new Error('下载不完整（' + this.received + '/' + this.total + ' 字节）');
       if (!this.total) this.total = this.received;
       if (this.parts.length) await this.mergeParts();
@@ -360,6 +402,7 @@ class DownloadTask {
       this.speed = 0;
       this.tick(true);
       cleanupDir(this.tmpDir);
+      releasePath(this.path);
       addHistory({
         id: this.id,
         tweetId: this.tweetId,
@@ -377,7 +420,7 @@ class DownloadTask {
       else { this.status = 'error'; this.error = (e && e.message) || '下载失败'; }
       this.speed = 0;
       this.tick(true);
-      if (this.status === 'error') cleanupDir(this.tmpDir);
+      if (this.status === 'error') { cleanupDir(this.tmpDir); releasePath(this.path); }
     }
   }
 
@@ -403,7 +446,9 @@ class DownloadTask {
     this.abortAll();
     this.status = 'cancelled';
     this.tick(true);
-    cleanupDir(this.tmpDir);
+    // 仍在跑的 start() 会在中断后自行清理；没有跑到一半的任务（排队 / 已暂停）就地清理，
+    // 避免在写流尚未关闭时删目录（Windows 上会 EBUSY 留下残骸）
+    if (!running.has(this.id)) { cleanupDir(this.tmpDir); releasePath(this.path); }
   }
 
   abortAll() {
@@ -547,3 +592,11 @@ app.whenReady().then(function () {
 });
 
 app.on('window-all-closed', function () { if (process.platform !== 'darwin') app.quit(); });
+
+// 退出前中断所有任务并清掉半成品分片：队列只存在于内存，重启后无法续传，
+// 留着 .xvd-tmp-* 目录只会在下载目录里堆积垃圾。
+app.on('before-quit', function () {
+  downloads.forEach(function (t) {
+    try { t.abortAll(); cleanupDir(t.tmpDir); releasePath(t.path); } catch (e) { }
+  });
+});
