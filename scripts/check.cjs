@@ -6,14 +6,14 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const required = ['main.js', 'preload.js', 'app.js', 'index.html', 'styles.css', 'lib/core.js', 'package.json'];
+const required = ['main.js', 'preload.js', 'app.js', 'index.html', 'styles.css', 'lib/core.js', 'lib/naming.js', 'package.json'];
 const missing = required.filter(function (f) { return !fs.existsSync(path.join(ROOT, f)); });
 if (missing.length) {
   console.error('缺少文件：' + missing.join(', '));
   process.exit(1);
 }
 
-['main.js', 'preload.js', 'app.js', 'lib/core.js'].forEach(function (f) {
+['main.js', 'preload.js', 'app.js', 'lib/core.js', 'lib/naming.js'].forEach(function (f) {
   execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'inherit' });
 });
 

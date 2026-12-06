@@ -8,12 +8,12 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.1 |
-| 单测 `npm test` | 9/9 通过 |
+| 版本 | 1.0.2 |
+| 单测 `npm test` | 12/12 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
 | 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版（需 wine + wine32，本机缺 wine 时 NSIS 阶段会退化成 230 KB 空壳） |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.1> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.2> |
 
 产物：`dist/XDownloader-Setup-1.0.0-x64.exe`（99.7 MB）、`dist/XDownloader-1.0.0-x64-portable.exe`（99.4 MB）。
 
@@ -22,7 +22,8 @@
 - `main.js`：主进程。设置与历史持久化、代理（跟随系统 / 直连 / 自定义）、解析调度、下载队列（probe → 分片 / 单连接 → 合并 → 落盘 → 记历史）。
 - `preload.js`：`contextBridge` 暴露 `window.xvd`。
 - `index.html` / `styles.css` / `app.js`：渲染进程，深色为默认，浅色可切换。
-- `lib/core.js`：纯逻辑（链接解析、画质归一、文件名清洗、体积估算），被单测直接引用。
+- `lib/core.js`：纯逻辑（链接解析、画质归一、文件名清洗、体积估算、记录 ID），被单测直接引用。
+- `lib/naming.js`：文件名分配（同名递增、预留集合、500 个用满后时间戳兜底），被单测直接引用。
 - `tests/core.test.cjs`：7 个用例。
 - `scripts/check.cjs`：语法、文件清单、版本号一致性、**打包清单是否覆盖所有本地 require**。
 - `scripts/smoke.cjs`：本地 mock 服务同时充当解析 API 与视频 CDN。
@@ -36,6 +37,8 @@
 - 下载请求**不要**带 `referer: https://x.com/`：Chromium 会把跨域 Referer 判为非法并直接 `ERR_BLOCKED_BY_CLIENT`，这是 1.0.0 修掉的坑。
 - 分片下载有 3 次重试（400ms→800ms 退避），重试从 `part.got` 续拉；`chunkOnce` / `singleOnce` 才是一次请求的边界，别把重试写进它们内部。
 - 任务结束必须 `releasePath(this.path)`，否则失败一次后同名下载会带 ` (1)` 后缀。
+- 文件名分配统一走 `lib/naming.js` 的 `uniquePath`：占满 500 个同名时用时间戳兜底，**不能**回落成已存在的路径（会覆盖用户文件）。
+- 历史记录 ID 用 `core.makeRecordId()`，不要再用任务序号（重启会重号，删一条连带删多条）。
 - 取消时不立即删临时目录：等 `start()` 收尾再删，Windows 上写流未关闭时删目录会 EBUSY。
 - 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
 

@@ -246,9 +246,12 @@ function md5File(p) {
   await page.waitForFunction(() => document.querySelectorAll('#batch-list .batch-item').length === 2, null, { timeout: 30000 });
   assert.match(await page.locator('#batch-summary').textContent(), /已解析 2 条/, '批量解析应成功 2 条');
   await page.click('#batch-download');
-  await waitDone(4);
+  // 2 条推文 × (2 视频 + 1 图片) = 6 个任务，加上前面已经完成的 2 个
+  await waitDone(8);
   const mp4s = fs.readdirSync(DL).filter((n) => n.endsWith('.mp4'));
-  assert.equal(mp4s.length, 3, '批量应再落盘 2 个视频（含之前 1 个）· 实际: ' + JSON.stringify(fs.readdirSync(DL)));
+  assert.equal(mp4s.length, 5, '每条推文 2 个视频全部落盘（含之前 1 个）· 实际: ' + JSON.stringify(fs.readdirSync(DL)));
+  const jpgsAfterBatch = fs.readdirSync(DL).filter((n) => n.endsWith('.jpg'));
+  assert.equal(jpgsAfterBatch.length, 3, '批量应把图片一起下载（之前 1 张 + 每条 1 张）· 实际: ' + JSON.stringify(fs.readdirSync(DL)));
   await shot('03-batch');
 
   // 6) 设置页与主题
@@ -267,7 +270,7 @@ function md5File(p) {
   if ((await page.getAttribute('body', 'data-theme')) === 'light') await page.click('#theme-toggle');
   await page.waitForTimeout(300);
   await page.click('.tab[data-page="history"]');
-  await page.waitForFunction(() => document.querySelectorAll('#history-list .history-item').length >= 3, null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history-item').length >= 8, null, { timeout: 10000 });
   const histNames = await page.locator('.history-name').allTextContents();
   assert.ok(histNames.every((n) => n.trim().length > 0), '历史记录应有文件名');
   await shot('05-history');

@@ -134,6 +134,10 @@
   /* ---------------- 页面切换 ---------------- */
   function showPage(name) {
     state.activePage = name;
+    // 队列浮层固定在右侧且层级高于页面，切页时若继续留着，
+    // 会把设置/记录页右侧的按钮和下拉框整个盖住，连点击都被它吃掉
+    const queuePanel = $('queue-panel');
+    if (queuePanel && !queuePanel.hidden) queuePanel.hidden = true;
     ['home', 'batch', 'history', 'settings'].forEach(function (p) {
       const page = $(p + '-page');
       if (page) page.hidden = p !== name;
@@ -503,12 +507,18 @@
     let n = 0;
     state.batch.forEach(function (item) {
       if (!item.selected || !item.tweet) return;
-      item.tweet.videos.forEach(function (media, i) {
-        startDownload(item.tweet, media, media.variants[0], i);
+      const t = item.tweet;
+      t.videos.forEach(function (media, i) {
+        startDownload(t, media, media.variants[0], i);
+        n += 1;
+      });
+      // 与「全部下载」保持一致的媒体范围：勾选一条推文就把它的图片一起带走
+      t.photos.forEach(function (photo, i) {
+        startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg' }, i);
         n += 1;
       });
     });
-    if (!n) toast('没有选中任何可下载的视频', 'warn');
+    if (!n) toast('没有选中任何可下载的媒体', 'warn');
     else toast('已加入 ' + n + ' 个下载任务', 'ok');
   }
 
@@ -625,7 +635,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.1';
+    $('version-text').textContent = 'X 视频下载器 v1.0.2';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.1-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.1/XDownloader-Setup-1.0.1-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.1-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.1/XDownloader-1.0.1-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.2-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.2/XDownloader-Setup-1.0.2-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.2-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.2/XDownloader-1.0.2-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.1](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.1)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.2](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.2)。
 
 ## 使用
 
@@ -64,6 +64,16 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.2（2026-12-06）
+
+发布页：[v1.0.2](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.2)
+
+- 文件大小探测同样 3 次重试，CDN 抖动不会再让任务在开始前就失败
+- 同名文件占满 500 个时改用时间戳兜底，不再有覆盖已有文件的风险
+- 下载记录 ID 改为时间戳 + 随机串，修复重启后记录重号、删一条连带删多条；旧数据启动时自动修复
+- 批量下载补上推文配图，与「全部下载」一致
+- 下载前按 2.1 倍（分片）/ 1.1 倍（单分片）做磁盘空间预检，空间不足与无权限转为可读提示
 
 ### 1.0.1（2026-12-06）
 

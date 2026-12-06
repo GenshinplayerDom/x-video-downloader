@@ -34,6 +34,10 @@ body[data-theme="light"] {
 
 * { box-sizing: border-box; }
 
+/* hidden 属性会被 .setting-row 之类的 display:flex 规则覆盖，统一兜住，
+   否则「代理地址」这类按条件隐藏的行会一直露在外面 */
+[hidden] { display: none !important; }
+
 html, body { height: 100%; }
 
 body {

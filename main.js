@@ -19,6 +19,7 @@ const syndicationToken = core.syndicationToken;
 const fromFx = core.fromFx;
 const fromSyndication = core.fromSyndication;
 const safeName = core.safeName;
+const naming = require('./lib/naming');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 const API_FX = process.env.XVD_API_FX || 'https://api.fxtwitter.com';
@@ -73,6 +74,16 @@ function saveSettings(next) {
 function loadHistory() {
   try { history = JSON.parse(fs.readFileSync(historyFile(), 'utf8')) || []; } catch (e) { history = []; }
   if (!Array.isArray(history)) history = [];
+  // 旧版本把任务序号（t1、t2…）当记录 ID，重启后新旧记录会重号，
+  // 删一条会连带删掉同号的其他记录。这里给重复 / 缺失的补上唯一 ID。
+  const seen = new Set();
+  let repaired = false;
+  history.forEach(function (rec) {
+    if (!rec || typeof rec !== 'object') return;
+    if (!rec.id || seen.has(rec.id)) { rec.id = core.makeRecordId(); repaired = true; }
+    seen.add(rec.id);
+  });
+  if (repaired) saveHistory();
   return history;
 }
 
@@ -146,17 +157,7 @@ async function parseTweet(input) {
 const reservedPaths = new Set();
 
 function uniquePath(dir, filename) {
-  const ext = path.extname(filename);
-  const base = filename.slice(0, filename.length - ext.length);
-  let candidate = path.join(dir, filename);
-  let i = 1;
-  while (fs.existsSync(candidate) || reservedPaths.has(candidate)) {
-    candidate = path.join(dir, base + ' (' + i + ')' + ext);
-    i += 1;
-    if (i > 500) break;
-  }
-  reservedPaths.add(candidate);
-  return candidate;
+  return naming.uniquePath(dir, filename, reservedPaths);
 }
 
 // 任务结束（成功 / 失败 / 取消）后释放文件名预留：
@@ -230,7 +231,7 @@ class DownloadTask {
     }
   }
 
-  async probe() {
+  async probeOnce() {
     const res = await net.fetch(this.url, { headers: this.headers({ range: 'bytes=0-0' }), signal: withTimeout(15000) });
     const cr = res.headers.get('content-range') || '';
     const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(cr);
@@ -238,6 +239,23 @@ class DownloadTask {
     if (res.status === 206 && m) return Number(m[1]) || 0;
     const len = Number(res.headers.get('content-length')) || 0;
     return res.status === 206 ? len : (len || 0);
+  }
+
+  // 探测也要重试：CDN 抖动时一次探测失败，整个任务会在还没开始拉流时就报错
+  async probe() {
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (this.paused || this.cancelled) throw new Error('已取消');
+      try {
+        return await this.probeOnce();
+      } catch (e) {
+        lastError = e;
+        if (attempt < 2) await delay(400 * Math.pow(2, attempt));
+      }
+    }
+    const err = new Error('无法获取文件大小：' + ((lastError && lastError.message) || '网络不可用'));
+    err.code = 'PROBE_FAIL';
+    throw err;
   }
 
   async fetchRange(start, end, round) {
@@ -376,7 +394,9 @@ class DownloadTask {
         this.tmpDir = path.join(this.dir, '.xvd-tmp-' + this.id);
         fs.mkdirSync(this.tmpDir, { recursive: true });
         this.total = await this.probe();
-        const useChunks = this.total > 6 * 1024 * 1024 && this.threads > 1;
+        const chunked = this.total > 6 * 1024 * 1024 && this.threads > 1;
+        checkDiskSpace(this.dir, this.total, chunked);
+        const useChunks = chunked;
         if (useChunks) {
           const n = Math.min(this.threads, Math.max(2, Math.ceil(this.total / (3 * 1024 * 1024))));
           const chunk = Math.floor(this.total / n);
@@ -404,7 +424,7 @@ class DownloadTask {
       cleanupDir(this.tmpDir);
       releasePath(this.path);
       addHistory({
-        id: this.id,
+        id: core.makeRecordId(),
         tweetId: this.tweetId,
         title: this.title,
         filename: path.basename(this.path),
@@ -417,7 +437,7 @@ class DownloadTask {
     } catch (e) {
       if (this.cancelled) { this.status = 'cancelled'; this.error = ''; }
       else if (this.paused) { this.status = 'paused'; }
-      else { this.status = 'error'; this.error = (e && e.message) || '下载失败'; }
+      else { this.status = 'error'; this.error = friendlyError(e); }
       this.speed = 0;
       this.tick(true);
       if (this.status === 'error') { cleanupDir(this.tmpDir); releasePath(this.path); }
@@ -460,6 +480,37 @@ class DownloadTask {
 function cleanupDir(dir) {
   if (!dir) return;
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { }
+}
+
+function fmtSize(n) {
+  const v = Number(n) || 0;
+  if (v >= 1073741824) return (v / 1073741824).toFixed(1) + ' GB';
+  if (v >= 1048576) return (v / 1048576).toFixed(0) + ' MB';
+  return Math.max(1, Math.round(v / 1024)) + ' KB';
+}
+
+function freeBytes(dir) {
+  try { const st = fs.statfsSync(dir); return Number(st.bavail) * Number(st.bsize); } catch (e) { return Infinity; }
+}
+
+// 下载前磁盘预检：分片模式下磁盘上会同时存在「分片总大小」和「合并后的完整文件」，
+// 按 2.1 倍预留；单分片走 rename，只需 1.1 倍。宁可提前拒绝，也别下到 90% 才写满。
+function checkDiskSpace(dir, total, chunked) {
+  if (!total) return;
+  const need = Math.ceil(total * (chunked ? 2.1 : 1.1));
+  const free = freeBytes(dir);
+  if (Number.isFinite(free) && free < need) {
+    const err = new Error('磁盘空间不足：这次下载预计需要 ' + fmtSize(need) + '，当前目录只剩 ' + fmtSize(free) + '。请清理空间或更换下载目录。');
+    err.code = 'ENOSPC';
+    throw err;
+  }
+}
+
+function friendlyError(e) {
+  const msg = (e && e.message) || '下载失败';
+  if ((e && e.code === 'ENOSPC') || /ENOSPC|no space left/i.test(msg)) return /磁盘空间不足/.test(msg) ? msg : '磁盘空间不足，写入失败：请清理空间或更换下载目录后重试';
+  if ((e && e.code === 'EACCES') || /EACCES|permission denied/i.test(msg)) return '没有写入权限：请更换下载目录，或用管理员身份运行';
+  return msg;
 }
 
 function pump() {
