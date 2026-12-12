@@ -199,6 +199,7 @@ class DownloadTask {
     this.status = 'queued';
     this.error = '';
     this.parts = [];
+    this.ranges = null;          // 探测得到的 Range 支持情况：null 未知，true / false 已知
     this.controllers = new Set();
     this.paused = false;
     this.cancelled = false;
@@ -247,11 +248,13 @@ class DownloadTask {
       err.retryable = res.status >= 500 || res.status === 429;
       throw err;
     }
-    if (res.status === 206 && m) return Number(m[1]) || 0;
+    if (res.status === 206 && m) return { total: Number(m[1]) || 0, ranges: true };
     // 206 但没有 Content-Range：总长未知，按 0 处理。
     // 这里不能回 content-length —— 那只是这一个 1 字节分片的长度
-    if (res.status === 206) return 0;
-    return Number(res.headers.get('content-length')) || 0;
+    if (res.status === 206) return { total: 0, ranges: true };
+    // 回 200 说明服务端根本没理会 Range：总长可以信 content-length，
+    // 但必须标记不支持分段，否则后面每一片都会被拒
+    return { total: Number(res.headers.get('content-length')) || 0, ranges: false };
   }
 
   // 探测也要重试：CDN 抖动时一次探测失败，整个任务会在还没开始拉流时就报错
@@ -305,7 +308,9 @@ class DownloadTask {
         if (res.status === 416) throw new Error('服务器拒绝该分片请求（HTTP 416）');
         const contentRange = res.headers.get('content-range');
         if (!core.isRangeResponseOk(res.status, contentRange, start)) {
-          throw new Error('服务器未按分片返回（HTTP ' + res.status + '），已中断以免写出损坏文件');
+          const err = new Error('服务器未按分片返回（HTTP ' + res.status + '），已中断以免写出损坏文件');
+          err.code = 'RANGE_UNSUPPORTED';
+          throw err;
         }
         const range = core.parseContentRange(contentRange);
         if (range && range.end > end) throw new Error('服务器返回的分片范围超出请求范围，已中断以免写出损坏文件');
@@ -493,13 +498,19 @@ class DownloadTask {
         this.path = uniquePath(this.dir, this.filename);
         this.tmpDir = path.join(this.dir, '.xvd-tmp-' + this.id);
         fs.mkdirSync(this.tmpDir, { recursive: true });
-        this.total = await this.probe();
+      }
+      // 探测阶段就被暂停的任务：续跑时 total 还是 0，若不再探一次就会静默降级成单连接，
+      // 白丢多线程加速。只在「一个字节都还没下、也没规划分片」时补探。
+      if (!this.total && !this.received && !this.parts.length) {
+        const info = await this.probe();
+        this.total = info.total;
+        this.ranges = info.ranges;
         if (stale()) return;
       }
       // 还没下任何字节时规划分片。正常情况下紧跟探测；探测阶段就被暂停的任务，
       // 续跑时也能走到这里补上规划，不会白降级成单连接
       if (!this.parts.length && !this.received) {
-        const chunked = this.total > 6 * 1024 * 1024 && this.threads > 1;
+        const chunked = core.decideChunked(this.total, this.threads, this.ranges);
         checkDiskSpace(this.dir, this.total, chunked);
         if (chunked) {
           const n = Math.min(this.threads, Math.max(2, Math.ceil(this.total / (3 * 1024 * 1024))));
@@ -511,8 +522,22 @@ class DownloadTask {
           }
         }
       }
-      if (this.parts.length) await Promise.all(this.parts.map((p) => this.partLoop(p, 0)));
-      else await this.singleLoop();
+      if (this.parts.length) {
+        try {
+          await Promise.all(this.parts.map((p) => this.partLoop(p, 0)));
+        } catch (e) {
+          // 服务端「口头支持」分段、实际把 Range 丢掉：一个字节都没下成时改走单连接，
+          // 总比让用户对着一个能下的链接反复失败好
+          if (e && e.code === 'RANGE_UNSUPPORTED' && !this.received && !this.paused && !this.cancelled && !stale()) {
+            this.ranges = false;
+            this.parts = [];
+            cleanupDir(this.tmpDir);
+            fs.mkdirSync(this.tmpDir, { recursive: true });
+            this.tick(true);
+          } else throw e;
+        }
+      }
+      if (!this.parts.length) await this.singleLoop();
       if (stale()) return;
       if (this.paused) { this.status = 'paused'; this.tick(true); return; }
       if (this.cancelled) { this.status = 'cancelled'; this.tick(true); cleanupDir(this.tmpDir); releasePath(this.path); return; }
@@ -728,6 +753,11 @@ function friendlyError(e) {
   const msg = (e && e.message) || '下载失败';
   if ((e && e.code === 'ENOSPC') || /ENOSPC|no space left/i.test(msg)) return /磁盘空间不足/.test(msg) ? msg : '磁盘空间不足，写入失败：请清理空间或更换下载目录后重试';
   if ((e && e.code === 'EACCES') || /EACCES|permission denied/i.test(msg)) return '没有写入权限：请更换下载目录，或用管理员身份运行';
+  // Windows 上目录层级深 + 标题长很容易越过 260 字符上限，报错原文是 ENAMETOOLONG / ENOENT，
+  // 用户完全看不出该怎么办
+  if ((e && (e.code === 'ENAMETOOLONG' || e.code === 'ENOENT')) || /ENAMETOOLONG|name too long|path too long/i.test(msg)) {
+    return '保存路径过长：请把下载目录换成层级更浅的位置（例如 D:\\下载），或缩短文件名后重试';
+  }
   // Chromium 的网络错误原样抛给用户（net::ERR_...）没人看得懂，统一换成能照着操作的提示
   if (/ERR_(NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|INTERNET_DISCONNECTED|PROXY_CONNECTION_FAILED|CONNECTION_(RESET|REFUSED|CLOSED|TIMED_OUT|ABORTED)|TUNNEL_CONNECTION_FAILED|BLOCKED_BY_CLIENT|EMPTY_RESPONSE)/.test(msg)) {
     return '网络连接失败：请检查网络，或在「设置 → 网络代理」里换一个可用代理后重试';
@@ -859,6 +889,18 @@ ipcMain.handle('xvd:dl-add', function (e, cfg) {
 ipcMain.handle('xvd:dl-pause', function (e, id) { const t = downloads.get(id); if (t) t.pause(); return ok({}); });
 ipcMain.handle('xvd:dl-resume', function (e, id) { const t = downloads.get(id); if (t) t.resume(); return ok({}); });
 ipcMain.handle('xvd:dl-cancel', function (e, id) { const t = downloads.get(id); if (t) t.cancel(); return ok({}); });
+// 队列里的已完成 / 失败 / 已取消任务只在界面上一键清掉是不够的：主进程的 downloads
+// 表会一直攒着标题、缩略图、路径，长会话越用越大。这里同步回收。
+ipcMain.handle('xvd:dl-clear-done', function () {
+  const removed = [];
+  downloads.forEach(function (t, id) {
+    if (['done', 'error', 'cancelled'].includes(t.status) && !running.has(id)) {
+      removed.push(id);
+      downloads.delete(id);
+    }
+  });
+  return ok({ removed: removed });
+});
 ipcMain.handle('xvd:dl-list', function () {
   const list = [];
   downloads.forEach(function (t) { list.push({ id: t.id, status: t.status, filename: t.filename, path: t.path, total: t.total, received: t.received, error: t.error, tweetId: t.tweetId, title: t.title, thumb: t.thumb }); });

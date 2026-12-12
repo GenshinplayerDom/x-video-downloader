@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.4-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.4/XDownloader-Setup-1.0.4-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.4-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.4/XDownloader-1.0.4-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.5-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.5/XDownloader-Setup-1.0.5-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.5-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.5/XDownloader-1.0.5-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.4](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.4)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.5](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.5)。
 
 ## 使用
 
@@ -64,6 +64,16 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.5（2026-12-12）
+
+发布页：[v1.0.5](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.5)
+
+- 探测阶段就识别服务端是否真的支持 Range：完全不支持的源直接走单连接，不再按分片规划后每片失败
+- 探测「假装支持」、真正分片请求却回 200 的源，会在一个字节都没下成时自动降级为单连接重下，不再整任务判失败
+- 探测中被暂停的任务，续跑时会补探一次文件总量，不再静默丢掉多线程分片
+- 「清理已完成」同步回收主进程任务表，长会话不再一直攒着标题与路径
+- 新增保存路径过长的可读提示（Windows 260 字符上限），不再只抛 ENAMETOOLONG
 
 ### 1.0.4（2026-12-06）
 

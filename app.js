@@ -674,6 +674,7 @@
     $('theme-select').addEventListener('change', function () { saveSettings({ theme: this.value }); });
 
     $('queue-clear').addEventListener('click', function () {
+      if (IS_ELECTRON) api.downloadClearDone().catch(function () { });
       Object.keys(state.tasks).forEach(function (id) {
         const st = state.tasks[id].status;
         if (['done', 'error', 'cancelled'].includes(st)) delete state.tasks[id];
@@ -700,7 +701,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.4';
+    $('version-text').textContent = 'X 视频下载器 v1.0.5';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

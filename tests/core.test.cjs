@@ -155,3 +155,13 @@ test('safeName 截断不切坏 emoji', function () {
   assert.doesNotMatch(out, /(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/, '不能留下孤立低代理项');
   assert.equal(core.safeName('😀😀'), '😀😀', '正常 emoji 不应被削');
 });
+
+test('decideChunked 只在确实支持 Range 时启用分片', function () {
+  const MB = 1024 * 1024;
+  assert.equal(core.decideChunked(8 * MB, 4, true), true);
+  assert.equal(core.decideChunked(8 * MB, 4, false), false, '服务端忽略 Range 时不走分片');
+  assert.equal(core.decideChunked(8 * MB, 4, null), true, '未知时按支持处理');
+  assert.equal(core.decideChunked(5 * MB, 4, true), false, '小于阈值走单连接');
+  assert.equal(core.decideChunked(8 * MB, 1, true), false, '单线程不分片');
+  assert.equal(core.decideChunked(0, 4, true), false, '总长未知不分片');
+});

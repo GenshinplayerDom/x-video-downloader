@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('xvd', {
   downloadResume: function (id) { return ipcRenderer.invoke('xvd:dl-resume', id); },
   downloadCancel: function (id) { return ipcRenderer.invoke('xvd:dl-cancel', id); },
   downloadList: function () { return ipcRenderer.invoke('xvd:dl-list'); },
+  downloadClearDone: function () { return ipcRenderer.invoke('xvd:dl-clear-done'); },
   onDownloadUpdate: function (cb) {
     const handler = function (event, data) { cb(data); };
     ipcRenderer.on('xvd:dl-update', handler);

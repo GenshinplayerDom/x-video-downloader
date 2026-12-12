@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.4 |
+| 版本 | 1.0.5 |
 | 单测 `npm test` | 16/16 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
 | 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版；已内置 `scripts/build-guard.cjs`：缺 wine 直接拦下，产出空壳包 / asar 缺模块时报错 |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.4> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.5> |
 
-产物：`dist/XDownloader-Setup-1.0.4-x64.exe`、`dist/XDownloader-1.0.4-x64-portable.exe`。
+产物：`dist/XDownloader-Setup-1.0.5-x64.exe`、`dist/XDownloader-1.0.5-x64-portable.exe`。
 
 ## 目录结构
 
@@ -42,6 +42,7 @@
 - 历史记录 ID 用 `core.makeRecordId()`，不要再用任务序号（重启会重号，删一条连带删多条）。
 - 取消时不立即删临时目录：等 `start()` 收尾（`start()` 的 catch 分支）再删，Windows 上写流未关闭时删目录会 EBUSY。
 - 分片响应必须校验 `206` + `Content-Range` 起点（`core.isRangeResponseOk`）：CDN 忽略 Range 回 200 时若照收，会把整份内容写进单个分片、合并出体积翻倍的坏文件。
+- 是否分片由 `core.decideChunked(total, threads, ranges)` 决定；探测回 200（没理会 Range）必须按不支持处理，分片请求被回 200 时一个字节都没下成要自动降级单连接，别直接判任务失败。
 - 拒绝一个响应时用 `dropResponse(ctrl, res)` 直接 abort，**不要** `await res.body.cancel()`：服务端还在推大数据时它会一直挂着，任务永远停在「下载中」。
 - 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
 

@@ -40,6 +40,7 @@ const PAUSE_MD5 = crypto.createHash('md5').update(PAUSE).digest('hex');
 const TWEET_ID = '1234567890123456789';
 const TWEET_ID_2 = '2234567890123456789';
 const TWEET_ID_BAD = '3234567890123456789'; // 专用：其媒体 CDN 忽略 Range
+const TWEET_ID_LIAR = '5234567890123456789'; // 专用：探测假装支持 Range，分片请求却回 200
 const TWEET_ID_EDGE = '4234567890123456789'; // 专用：单连接续传 / 忽略 Range / 暂停继续
 
 function tweetJson(id, base) {
@@ -76,13 +77,13 @@ function tweetJson(id, base) {
       }
     }
   };
-  if (id === TWEET_ID_BAD) {
+  if (id === TWEET_ID_BAD || id === TWEET_ID_LIAR) {
     data.tweet.media = {
       videos: [{
         type: 'video',
         thumbnail_url: base + '/thumb1.jpg',
         duration: 5,
-        variants: [{ url: base + '/media/range-broken.mp4', bitrate: 1000000, content_type: 'video/mp4', width: 640, height: 360 }]
+        variants: [{ url: base + (id === TWEET_ID_BAD ? '/media/range-broken.mp4' : '/media/range-liar.mp4'), bitrate: 1000000, content_type: 'video/mp4', width: 640, height: 360 }]
       }],
       photos: []
     };
@@ -130,6 +131,7 @@ function sendRange(req, res, buf, filePath) {
 
 let dropOnce = true;
 let dropCount = 0;
+let liarChunks = 0;
 let dropSmallOnce = true;
 let dropNoRangeOnce = true;
 const server = http.createServer(function (req, res) {
@@ -213,6 +215,19 @@ const server = http.createServer(function (req, res) {
       res.write(chunk);
     }, 30);
     req.on('close', function () { clearInterval(timer); });
+    return;
+  }
+  if (url.pathname === '/media/range-liar.mp4') {
+    // 探测请求（bytes=0-0）假装支持分段，真正的分片请求全部回 200：
+    // 客户端必须识别出来并降级成单连接，而不是每个分片都失败
+    if (/^bytes=0-0$/.test(String(req.headers.range || ''))) {
+      res.writeHead(206, { 'content-type': 'application/octet-stream', 'content-range': 'bytes 0-0/' + HIGH.length, 'content-length': '1', 'accept-ranges': 'bytes' });
+      res.end(HIGH.subarray(0, 1));
+      return;
+    }
+    liarChunks += 1;
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(HIGH.length), 'accept-ranges': 'bytes' });
+    res.end(HIGH);
     return;
   }
   if (url.pathname === '/media/range-broken.mp4') {
@@ -365,23 +380,37 @@ function md5File(p) {
   await shot('03-batch');
   await page.click('#queue-close');
 
-  // 5.5) 服务端忽略 Range（回 200 全量）时必须报错，不能写出翻倍坏文件
+  // 5.5) 服务端完全忽略 Range（任何请求都回 200 全量）：应识别为不支持分段，
+  // 直接走单连接把文件下对，而不是每片都失败、更不能写出体积翻倍的坏文件
   await page.click('.tab[data-page="home"]');
   await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID_BAD);
   await page.click('#parse-btn');
   await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
   const badBefore = new Set(fs.readdirSync(DL));
+  const doneBefore = await page.locator('#queue-list .queue-status').evaluateAll(nodes => nodes.filter(n => /完成/.test(n.textContent)).length);
   await page.locator('.media-row').first().locator('.dl-one').click();
-  await page.waitForFunction(() => {
-    const cards = [...document.querySelectorAll('#queue-list .queue-card')];
-    return cards.some((c) => /失败/.test(c.querySelector('.queue-status').textContent));
-  }, null, { timeout: 60000 });
+  await page.waitForFunction((n) => [...document.querySelectorAll('#queue-list .queue-status')].filter(e => /完成/.test(e.textContent)).length > n, doneBefore, { timeout: 60000 });
   const badAdded = fs.readdirSync(DL).filter((n) => !badBefore.has(n));
-  assert.deepEqual(badAdded, [], '拒绝 Range 的源不应产出文件 · 实际新增: ' + JSON.stringify(badAdded));
-  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '失败后临时目录应清理');
-  const badSizes = fs.readdirSync(DL).filter((n) => n.endsWith('.mp4')).map((n) => fs.statSync(path.join(DL, n)).size);
-  assert.ok(badSizes.every((s) => s <= HIGH.length), '不应出现体积翻倍的损坏文件');
-  await shot('03b-range-reject');
+  assert.equal(badAdded.length, 1, '忽略 Range 的源应回退单连接并落盘 1 个文件 · 实际: ' + JSON.stringify(badAdded));
+  assert.equal(md5File(path.join(DL, badAdded[0])), HIGH_MD5, '回退单连接后字节应仍与源一致');
+  assert.equal(fs.statSync(path.join(DL, badAdded[0])).size, HIGH.length, '不应出现体积翻倍的损坏文件');
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '完成后临时目录应清理');
+  await shot('03b-range-fallback');
+  await page.click('#queue-close');
+
+  // 5.5b) 探测假装支持分段、分片请求却回 200：必须自动降级单连接，而不是判失败
+  await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID_LIAR);
+  await page.click('#parse-btn');
+  await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
+  const liarBefore = new Set(fs.readdirSync(DL));
+  const doneBefore2 = await page.locator('#queue-list .queue-status').evaluateAll(nodes => nodes.filter(n => /完成/.test(n.textContent)).length);
+  await page.locator('.media-row').first().locator('.dl-one').click();
+  await page.waitForFunction((n) => [...document.querySelectorAll('#queue-list .queue-status')].filter(e => /完成/.test(e.textContent)).length > n, doneBefore2, { timeout: 60000 });
+  const liarAdded = fs.readdirSync(DL).filter((n) => !liarBefore.has(n));
+  assert.equal(liarAdded.length, 1, '假支持分段的源应降级单连接并落盘 1 个文件 · 实际: ' + JSON.stringify(liarAdded));
+  assert.equal(md5File(path.join(DL, liarAdded[0])), HIGH_MD5, '降级后字节应与源一致');
+  assert.ok(liarChunks >= 2, '应真的发起过分片请求才发现不支持 · 实际: ' + liarChunks);
+  await shot('03c-range-degrade');
   await page.click('#queue-close');
 
   // 5.6) 边界用例：单连接续传 / 忽略 Range 重下 / 暂停后继续
@@ -393,11 +422,21 @@ function md5File(p) {
   const mp4Set = function () { return new Set(fs.readdirSync(DL).filter((n) => n.endsWith('.mp4'))); };
   const addedMp4 = function (before) { return fs.readdirSync(DL).filter((n) => n.endsWith('.mp4') && !before.has(n)); };
   const firstCard = function () { return page.locator('#queue-list .queue-card').first(); };
+  // 全局完成计数会被前面的用例推高，这里改为直接等「磁盘上出现这一个文件」，
+  // 避免 waitDone(n) 被历史任务立即满足导致抢跑
+  const waitFile = async function (fn, label) {
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      if (fn()) return;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    throw new Error('等待落盘超时：' + label);
+  };
 
   // 5.6a 单连接（3 MB）中途断线：应续传，且不重复写入
   let beforeSet = mp4Set();
   await page.locator('.media-row').nth(0).locator('.dl-one').click();
-  await waitDone(9);
+  await waitFile(() => addedMp4(beforeSet).length === 1, '单连接断线续传');
   let added = addedMp4(beforeSet);
   assert.equal(added.length, 1, '单连接任务应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
   assert.equal(md5File(path.join(DL, added[0])), SMALL_MD5, '单连接断线续传后字节应与源一致');
@@ -406,7 +445,7 @@ function md5File(p) {
   // 5.6b 服务器忽略 Range + 中途断线：必须清空重下，不能把整份文件追加两遍
   beforeSet = mp4Set();
   await page.locator('.media-row').nth(1).locator('.dl-one').click();
-  await waitDone(10);
+  await waitFile(() => addedMp4(beforeSet).length === 1, '忽略 Range 重下');
   added = addedMp4(beforeSet);
   assert.equal(added.length, 1, '忽略 Range 的任务应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
   assert.equal(md5File(path.join(DL, added[0])), NORANGE_MD5, '忽略 Range 断线后应从头重下且字节一致');
@@ -425,7 +464,7 @@ function md5File(p) {
     return card && /已暂停/.test(card.querySelector('.queue-status').textContent);
   }, null, { timeout: 15000 });
   await firstCard().locator('button:has-text("继续")').click();
-  await waitDone(11);
+  await waitFile(() => addedMp4(beforeSet).length === 1, '暂停后继续');
   added = addedMp4(beforeSet);
   assert.equal(added.length, 1, '暂停后继续应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
   assert.equal(md5File(path.join(DL, added[0])), PAUSE_MD5, '暂停后继续的字节应与源一致');
@@ -461,6 +500,14 @@ function md5File(p) {
   assert.match(await page.locator('#history-list .history-item.is-missing').first().textContent(), /文件已删除/, '应提示文件已删除');
   await page.waitForTimeout(400);
   await shot('05b-history-missing');
+
+  // 9) 「清理已完成」要真正回收主进程里的任务表，否则长会话会一直攒着标题与路径
+  const beforeClear = await page.evaluate(() => window.xvd.downloadList());
+  assert.ok(beforeClear.ok && beforeClear.list.length >= 10, '清理前应有一批已完成任务 · 实际: ' + (beforeClear.list || []).length);
+  const cleared = await page.evaluate(() => window.xvd.downloadClearDone());
+  const afterClear = await page.evaluate(() => window.xvd.downloadList());
+  assert.ok(cleared.ok && cleared.removed.length >= 10, '应回收已结束的任务 · 实际: ' + JSON.stringify(cleared));
+  assert.equal(afterClear.list.length, 0, '回收后主进程任务表应为空 · 实际: ' + JSON.stringify(afterClear.list.map(t => t.status)));
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   await app.close();
