@@ -175,8 +175,12 @@
     state.tweet = tweet;
     state.mediaSelections = [];
 
-    $('author-avatar').src = (tweet.author && tweet.author.avatar) || '';
-    $('author-avatar').onerror = function () { this.style.visibility = 'hidden'; };
+    // 头像 onerror 后会把元素隐藏起来，下一条推文的头像就再也显示不出来了，
+    // 所以每次渲染都要先把可见性还原
+    const avatar = $('author-avatar');
+    avatar.style.visibility = 'visible';
+    avatar.onerror = function () { this.style.visibility = 'hidden'; };
+    avatar.src = (tweet.author && tweet.author.avatar) || '';
     $('author-name').textContent = (tweet.author && tweet.author.name) || '未知作者';
     $('author-handle').textContent = '@' + ((tweet.author && tweet.author.screenName) || 'unknown');
     $('tweet-date').textContent = dateText(tweet.createdAt);
@@ -358,7 +362,10 @@
       const pct = task.total ? Math.floor(task.received * 100 / task.total) : 0;
       return '下载中 ' + pct + '% · ' + fmtBytes(task.received) + (task.total ? ' / ' + fmtBytes(task.total) : '') + (task.speed ? ' · ' + fmtBytes(task.speed) + '/s' : '');
     }
-    if (task.status === 'paused') return '已暂停';
+    if (task.status === 'paused') {
+      const pct = task.total ? Math.floor(task.received * 100 / task.total) : 0;
+      return '已暂停 ' + pct + '% · ' + fmtBytes(task.received) + (task.total ? ' / ' + fmtBytes(task.total) : '');
+    }
     if (task.status === 'done') return '完成 · ' + fmtBytes(task.total);
     if (task.status === 'cancelled') return '已取消';
     if (task.status === 'error') return '失败：' + (task.error || '未知错误');
@@ -701,7 +708,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.5';
+    $('version-text').textContent = 'X 视频下载器 v1.0.6';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

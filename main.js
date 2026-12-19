@@ -68,6 +68,8 @@ function saveSettings(next) {
   settings = Object.assign(defaultSettings(), settings || {}, next || {});
   try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch (e) { }
   applyProxy();
+  // 并发数改大之后，排队里的任务要立刻起来，不能等某个在跑的任务结束才生效
+  if (typeof pump === 'function') { try { pump(); } catch (e) { } }
   return settings;
 }
 
@@ -379,15 +381,22 @@ class DownloadTask {
     const opened = await this.fetchRange(this.received, '');
     const res = opened.res;
     try {
-      // 已经下了一部分再续传时，服务器必须回 206；回 200 说明它忽略了 Range，
-      // 这时候继续追加会把整个文件重复写一遍，只能清空重来（交给 singleLoop 重置）
-      if (this.received > 0 && res.status !== 206) {
+      // 续传时服务端必须按请求的起点回。回 200 说明它忽略了 Range；回了 206 却从 0 开始，
+      // 这两种继续往后追加都会把整份内容重复写进文件，只能清空重下（交给 singleLoop 重置）
+      const plan = core.resumePlan(res.status, res.headers.get('content-range'), this.received);
+      if (plan === 'restart') {
         const err = new Error('服务器不支持断点续传');
         err.code = 'NORANGE';
         throw err;
       }
       if (!res.ok && res.status !== 206) {
         throw new Error('下载请求失败（HTTP ' + res.status + '）' + (res.status === 403 || res.status === 410 ? '（链接可能已过期，请重新解析）' : ''));
+      }
+      // 探测没拿到总量时（206 不带 Content-Range），这次响应自己带着总长：
+      // 不补上的话「提前收流」会被当成功，把半截文件标成已完成
+      if (!this.total) {
+        const headerTotal = core.totalFromHeaders(res.status, res.headers.get('content-range'), res.headers.get('content-length'), this.received);
+        if (headerTotal) { this.total = headerTotal; this.tick(true); }
       }
       const reader = res.body.getReader();
       const out = fs.createWriteStream(tmp, { flags: this.received === 0 ? 'w' : 'a' });
@@ -523,9 +532,13 @@ class DownloadTask {
         }
       }
       if (this.parts.length) {
-        try {
-          await Promise.all(this.parts.map((p) => this.partLoop(p, 0)));
-        } catch (e) {
+        // 用 allSettled 等所有分片都收尾再判定失败：Promise.all 会在第一个分片报错时
+        // 立刻返回，其余分片仍在往临时目录里写，而这里随后就会清目录、把任务报失败，
+        // 结果是「任务已经失败、后台还在写盘」，Windows 上还会删不掉目录
+        const results = await Promise.allSettled(this.parts.map((p) => this.partLoop(p, 0)));
+        const failure = results.filter(function (r) { return r.status === 'rejected'; })[0];
+        if (failure) {
+          const e = failure.reason;
           // 服务端「口头支持」分段、实际把 Range 丢掉：一个字节都没下成时改走单连接，
           // 总比让用户对着一个能下的链接反复失败好
           if (e && e.code === 'RANGE_UNSUPPORTED' && !this.received && !this.paused && !this.cancelled && !stale()) {

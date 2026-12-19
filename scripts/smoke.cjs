@@ -31,17 +31,22 @@ const PHOTO = Buffer.alloc(180 * 1000, 0x43);
 const SMALL = Buffer.alloc(3 * 1000 * 1000, 0x44); // 3MB：<6MB 走单连接，用于测「单连接断线续传」
 const NORANGE = Buffer.alloc(2 * 1000 * 1000, 0x45); // 2MB：忽略 Range + 中途断线，必须清空重下
 const PAUSE = Buffer.alloc(8 * 1000 * 1000, 0x46); // 8MB：限速，用于测暂停 / 继续
+const NOLEN = Buffer.alloc(2 * 1000 * 1000, 0x47); // 2MB：探测拿不到总长 + 首次提前收流
+const OFFSET_LIE = Buffer.alloc(2 * 1000 * 1000, 0x48); // 2MB：续传时无视请求起点，永远从 0 回
 const HIGH_MD5 = crypto.createHash('md5').update(HIGH).digest('hex');
 const PHOTO_MD5 = crypto.createHash('md5').update(PHOTO).digest('hex');
 const SMALL_MD5 = crypto.createHash('md5').update(SMALL).digest('hex');
 const NORANGE_MD5 = crypto.createHash('md5').update(NORANGE).digest('hex');
 const PAUSE_MD5 = crypto.createHash('md5').update(PAUSE).digest('hex');
+const NOLEN_MD5 = crypto.createHash('md5').update(NOLEN).digest('hex');
+const OFFSET_LIE_MD5 = crypto.createHash('md5').update(OFFSET_LIE).digest('hex');
 
 const TWEET_ID = '1234567890123456789';
 const TWEET_ID_2 = '2234567890123456789';
 const TWEET_ID_BAD = '3234567890123456789'; // 专用：其媒体 CDN 忽略 Range
 const TWEET_ID_LIAR = '5234567890123456789'; // 专用：探测假装支持 Range，分片请求却回 200
 const TWEET_ID_EDGE = '4234567890123456789'; // 专用：单连接续传 / 忽略 Range / 暂停继续
+const TWEET_ID_EDGE2 = '7234567890123456789'; // 专用：未知总长提前收流 / 续传起点被无视
 
 function tweetJson(id, base) {
   const data = {
@@ -85,6 +90,21 @@ function tweetJson(id, base) {
         duration: 5,
         variants: [{ url: base + (id === TWEET_ID_BAD ? '/media/range-broken.mp4' : '/media/range-liar.mp4'), bitrate: 1000000, content_type: 'video/mp4', width: 640, height: 360 }]
       }],
+      photos: []
+    };
+  }
+  if (id === TWEET_ID_EDGE2) {
+    data.tweet.media = {
+      videos: [
+        {
+          type: 'video', thumbnail_url: base + '/thumb1.jpg', duration: 6,
+          variants: [{ url: base + '/media/nolen.mp4', bitrate: 900000, content_type: 'video/mp4', width: 640, height: 360 }]
+        },
+        {
+          type: 'video', thumbnail_url: base + '/thumb2.jpg', duration: 6,
+          variants: [{ url: base + '/media/offset-lie.mp4', bitrate: 900000, content_type: 'video/mp4', width: 640, height: 360 }]
+        }
+      ],
       photos: []
     };
   }
@@ -134,6 +154,8 @@ let dropCount = 0;
 let liarChunks = 0;
 let dropSmallOnce = true;
 let dropNoRangeOnce = true;
+let nolenEarly = true;
+let offsetDrop = true;
 const server = http.createServer(function (req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -258,6 +280,64 @@ const server = http.createServer(function (req, res) {
       res.write(chunk);
     }, 40);
     req.on('close', function () { clearInterval(timer); });
+    return;
+  }
+  // 探测拿不到总长（206 却不带 Content-Range），首次拉流又「声明了整段长度、
+  // 只发一部分就断」：客户端必须用这次响应的长度补出总量，续传补齐剩下的字节，
+  // 而不是把 700KB 的半截文件当完成
+  if (url.pathname === '/media/nolen.mp4') {
+    const range = String(req.headers.range || '');
+    const m = /bytes=(\d+)-(\d*)/.exec(range);
+    const start = m ? Number(m[1]) : 0;
+    if (/^bytes=0-0$/.test(range)) {
+      res.writeHead(206, { 'content-type': 'application/octet-stream', 'content-length': '1', 'accept-ranges': 'bytes' });
+      res.end(NOLEN.subarray(0, 1));
+      return;
+    }
+    res.writeHead(206, {
+      'content-type': 'application/octet-stream',
+      'content-length': String(NOLEN.length - start),
+      'content-range': 'bytes ' + start + '-' + (NOLEN.length - 1) + '/' + NOLEN.length,
+      'accept-ranges': 'bytes'
+    });
+    if (nolenEarly) {
+      nolenEarly = false;
+      res.write(NOLEN.subarray(start, start + 700000), function () { res.end(); });
+      return;
+    }
+    res.end(NOLEN.subarray(start));
+    return;
+  }
+  // 续传时无视请求起点，永远从 0 开始回 206：客户端必须校验 Content-Range 起点，
+  // 否则会把整份内容追加到文件中间，合出一个又大又坏的「完成」文件
+  if (url.pathname === '/media/offset-lie.mp4') {
+    const range = String(req.headers.range || '');
+    const m = /bytes=(\d+)-/.exec(range);
+    const start = m ? Number(m[1]) : 0;
+    if (/^bytes=0-0$/.test(range)) {
+      res.writeHead(206, { 'content-type': 'application/octet-stream', 'content-range': 'bytes 0-0/' + OFFSET_LIE.length, 'content-length': '1', 'accept-ranges': 'bytes' });
+      res.end(OFFSET_LIE.subarray(0, 1));
+      return;
+    }
+    if (offsetDrop) {
+      offsetDrop = false;
+      res.writeHead(206, {
+        'content-type': 'application/octet-stream',
+        'content-range': 'bytes 0-' + (OFFSET_LIE.length - 1) + '/' + OFFSET_LIE.length,
+        'content-length': String(OFFSET_LIE.length),
+        'accept-ranges': 'bytes'
+      });
+      res.write(OFFSET_LIE.subarray(0, 600000), function () { setTimeout(function () { res.destroy(); }, 10); });
+      return;
+    }
+    // 无论请求从哪儿开始，一律回 0 起的整份内容
+    res.writeHead(206, {
+      'content-type': 'application/octet-stream',
+      'content-range': 'bytes 0-' + (OFFSET_LIE.length - 1) + '/' + OFFSET_LIE.length,
+      'content-length': String(OFFSET_LIE.length),
+      'accept-ranges': 'bytes'
+    });
+    res.end(OFFSET_LIE);
     return;
   }
   if (url.pathname === '/avatar.jpg' || url.pathname === '/thumb1.jpg' || url.pathname === '/thumb2.jpg') {
@@ -469,6 +549,32 @@ function md5File(p) {
   assert.equal(added.length, 1, '暂停后继续应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
   assert.equal(md5File(path.join(DL, added[0])), PAUSE_MD5, '暂停后继续的字节应与源一致');
   await page.click('#queue-close');
+  // 5.7) 未知总长 + 提前收流；续传起点被服务端无视。两个都会产出「看起来完成、其实坏掉」的文件
+  await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID_EDGE2);
+  await page.click('#parse-btn');
+  await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal(await page.locator('.media-row').count(), 2, '边界推文 2 应有 2 个视频');
+
+  // 5.7a 探测没总量、首次拉流提前正常收尾：必须补出总长并续传补齐，不能交半截文件
+  beforeSet = mp4Set();
+  await page.locator('.media-row').nth(0).locator('.dl-one').click();
+  await waitFile(() => addedMp4(beforeSet).length === 1, '未知总长 + 提前断流');
+  added = addedMp4(beforeSet);
+  assert.equal(added.length, 1, '未知总长任务应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
+  assert.equal(fs.statSync(path.join(DL, added[0])).size, NOLEN.length, '声明长度却没发完时，必须续传补齐而不是交半截文件');
+  assert.equal(md5File(path.join(DL, added[0])), NOLEN_MD5, '补齐后字节应与源一致');
+  await page.click('#queue-close');
+
+  // 5.7b 续传请求被服务端无视起点（206 却从 0 开始）：必须清空重下，不能追加出坏文件
+  beforeSet = mp4Set();
+  await page.locator('.media-row').nth(1).locator('.dl-one').click();
+  await waitFile(() => addedMp4(beforeSet).length === 1, '续传起点被无视');
+  added = addedMp4(beforeSet);
+  assert.equal(added.length, 1, '起点不符的任务应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
+  assert.equal(fs.statSync(path.join(DL, added[0])).size, OFFSET_LIE.length, '起点不符时应清空重下，不能出现体积翻倍的坏文件');
+  assert.equal(md5File(path.join(DL, added[0])), OFFSET_LIE_MD5, '清空重下后字节应与源一致');
+  await page.click('#queue-close');
+  await shot('03d-single-resume-guard');
   assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '边界用例后不应留下临时目录');
   assert.ok(!fs.readdirSync(DL).some((n) => n.endsWith('.xvd-merge')), '合并临时文件应被改名或清理');
 
@@ -512,7 +618,7 @@ function md5File(p) {
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   await app.close();
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);

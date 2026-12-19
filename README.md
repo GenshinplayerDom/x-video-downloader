@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.5-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.5/XDownloader-Setup-1.0.5-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.5-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.5/XDownloader-1.0.5-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.6-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.6/XDownloader-Setup-1.0.6-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.6-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.6/XDownloader-1.0.6-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.5](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.5)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.6](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.6)。
 
 ## 使用
 
@@ -64,6 +64,17 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.6（2026-12-19）
+
+发布页：[v1.0.6](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.6)
+
+- 单连接续传校验服务端返回的起点：有的 CDN 无视请求的 Range 起点、永远从 0 回 206，之前会把这整份内容追加到文件中间，合出一个又大又坏的「完成」文件；现在识别到起点不符就清空重下
+- 探测拿不到总量时用响应自带的长度补出总长：单连接任务终于能显示真实进度，超过总长的写入也会被拦住
+- 分片任务改成等所有分片收尾后再判定失败：之前一个分片报错就立刻清理临时目录，其余分片还在后台写盘，Windows 上还会删不掉
+- 「设置」里把并发数改大后立即生效，不用等当前任务结束
+- 队列里暂停的任务会显示已下比例与体积，不再是光秃秃的「已暂停」
+- 上一条推文头像加载失败后，后面推文的头像不再一直空白
 
 ### 1.0.5（2026-12-12）
 

@@ -165,3 +165,20 @@ test('decideChunked 只在确实支持 Range 时启用分片', function () {
   assert.equal(core.decideChunked(8 * MB, 1, true), false, '单线程不分片');
   assert.equal(core.decideChunked(0, 4, true), false, '总长未知不分片');
 });
+
+test('resumePlan 只允许「起点匹配」的续传', function () {
+  assert.equal(core.resumePlan(206, 'bytes 0-99/1000', 0), 'append', '从头下时直接追加');
+  assert.equal(core.resumePlan(200, '', 0), 'append', '从头下时回 200 也可以接受');
+  assert.equal(core.resumePlan(206, 'bytes 500-999/1000', 500), 'append', '起点一致可以续传');
+  assert.equal(core.resumePlan(206, 'bytes 0-999/1000', 500), 'restart', '无视起点、从 0 开始回必须清空重下');
+  assert.equal(core.resumePlan(200, '', 500), 'restart', '续传却回 200 说明忽略 Range');
+  assert.equal(core.resumePlan(206, '', 500), 'restart', '206 却不给 Content-Range，无法确认起点');
+});
+
+test('totalFromHeaders 在探测没总量时补出真实总长', function () {
+  assert.equal(core.totalFromHeaders(206, 'bytes 500-999/1000', '500', 500), 1000, 'Content-Range 的总长优先');
+  assert.equal(core.totalFromHeaders(206, '', '700', 0), 700, 'Content-Length 是本段剩余长度');
+  assert.equal(core.totalFromHeaders(206, '', '700', 300), 1000, '续传时要加上已收字节');
+  assert.equal(core.totalFromHeaders(200, '', '1000', 0), 1000);
+  assert.equal(core.totalFromHeaders(206, '', '', 0), 0, '什么头都没有就仍然未知');
+});
