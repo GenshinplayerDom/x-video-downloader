@@ -364,7 +364,7 @@
     }
     if (task.status === 'paused') {
       const pct = task.total ? Math.floor(task.received * 100 / task.total) : 0;
-      return '已暂停 ' + pct + '% · ' + fmtBytes(task.received) + (task.total ? ' / ' + fmtBytes(task.total) : '');
+      return (task.restored ? '上次未完成 · ' : '') + '已暂停 ' + pct + '% · ' + fmtBytes(task.received) + (task.total ? ' / ' + fmtBytes(task.total) : '');
     }
     if (task.status === 'done') return '完成 · ' + fmtBytes(task.total);
     if (task.status === 'cancelled') return '已取消';
@@ -708,14 +708,21 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.6';
+    $('version-text').textContent = 'X 视频下载器 v1.0.7';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;
     } else {
       const r = await api.downloadList();
-      ((r && r.list) || []).forEach(function (t) { state.tasks[t.id] = t; });
+      const list = (r && r.list) || [];
+      list.forEach(function (t) { state.tasks[t.id] = t; });
       renderQueue();
+      // 上次没下完的任务已经恢复成「已暂停」，得让用户知道能接着下，否则会以为任务丢了
+      const restored = list.filter(function (t) { return t.restored; }).length;
+      if (restored) {
+        toast('已恢复 ' + restored + ' 个未完成任务，点「继续」可接着下', 'ok');
+        openQueue(true);
+      }
     }
   }
 

@@ -357,25 +357,33 @@ function md5File(p) {
   await new Promise(function (r) { server.listen(0, '127.0.0.1', r); });
   const PORT = server.address().port;
   const base = 'http://127.0.0.1:' + PORT;
-  const app = await _electron.launch({
-    executablePath: require('electron'),
-    args: ['.', '--no-sandbox'],
-    cwd: ROOT,
-    env: Object.assign({}, process.env, {
-      XVD_API_FX: base,
-      XVD_API_VX: base,
-      XVD_API_SYND: base,
-      XVD_USER_DATA: DATA,
-      XVD_DOWNLOAD_DIR: DL
-    })
-  });
-  const page = await app.firstWindow();
-  await page.waitForTimeout(700);
+  // 同一个 userData / 下载目录再启动一次，用来验证「关掉应用不丢任务」
+  const launch = async function () {
+    const a = await _electron.launch({
+      executablePath: require('electron'),
+      args: ['.', '--no-sandbox'],
+      cwd: ROOT,
+      env: Object.assign({}, process.env, {
+        XVD_API_FX: base,
+        XVD_API_VX: base,
+        XVD_API_SYND: base,
+        XVD_USER_DATA: DATA,
+        XVD_DOWNLOAD_DIR: DL
+      })
+    });
+    const p = await a.firstWindow();
+    await p.waitForTimeout(900);
+    return { app: a, page: p };
+  };
+  const boot1 = await launch();
+  const app = boot1.app;
+  const page = boot1.page;
 
-  const shot = async function (name) {
-    const b64 = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64'));
+  const shotOf = async function (target, name) {
+    const b64 = await target.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toPNG().toString('base64'));
     fs.writeFileSync(path.join(ART, name + '.png'), Buffer.from(b64, 'base64'));
   };
+  const shot = function (name) { return shotOf(app, name); };
 
   const waitDone = async function (count) {
     try {
@@ -615,10 +623,51 @@ function md5File(p) {
   assert.ok(cleared.ok && cleared.removed.length >= 10, '应回收已结束的任务 · 实际: ' + JSON.stringify(cleared));
   assert.equal(afterClear.list.length, 0, '回收后主进程任务表应为空 · 实际: ' + JSON.stringify(afterClear.list.map(t => t.status)));
 
-  assert.equal(dropCount, 1, '断线重试场景应被真实触发');
+  // 10) 关掉应用不丢任务：退出时保留断点并落盘，重启后恢复成「已暂停」，点继续能接着下
+  await page.click('.tab[data-page="home"]');
+  await page.fill('#link-input', 'https://x.com/mock/status/' + TWEET_ID_EDGE);
+  await page.click('#parse-btn');
+  await page.locator('#result').waitFor({ state: 'visible', timeout: 15000 });
+  beforeSet = mp4Set();
+  await page.locator('.media-row').nth(2).locator('.dl-one').click();
+  await page.waitForFunction(() => {
+    const card = document.querySelector('#queue-list .queue-card');
+    return card && /下载中/.test(card.querySelector('.queue-status').textContent);
+  }, null, { timeout: 15000 });
+  await page.waitForTimeout(1200);
+  const inflight = (await page.evaluate(() => window.xvd.downloadList())).list.filter((t) => t.status === 'downloading')[0];
+  assert.ok(inflight && inflight.received > 0, '退出前应已下了一部分 · 实际: ' + JSON.stringify(inflight));
+  const savedQueue = JSON.parse(fs.readFileSync(path.join(DATA, 'queue.json'), 'utf8'));
+  assert.ok(savedQueue.tasks.length >= 1, '退出前未完成任务应已落盘 · 实际: ' + JSON.stringify(savedQueue));
   await app.close();
+
+  const boot2 = await launch();
+  const page2 = boot2.page;
+  const list2 = (await page2.evaluate(() => window.xvd.downloadList())).list;
+  const paused = list2.filter((t) => t.status === 'paused');
+  assert.equal(paused.length, 1, '重启后应恢复成 1 个已暂停任务 · 实际: ' + JSON.stringify(list2));
+  assert.ok(paused[0].received > 0, '恢复的任务要带断点进度，不能从 0 开始 · 实际: ' + paused[0].received);
+  assert.ok(paused[0].restored, '恢复的任务应有 restored 标记');
+  await shotOf(boot2.app, '06-restored-queue');
+  await page2.waitForFunction(() => {
+    const card = document.querySelector('#queue-list .queue-card');
+    return card && /上次未完成/.test(card.querySelector('.queue-status').textContent);
+  }, null, { timeout: 10000 });
+  await page2.locator('#queue-list .queue-card').first().locator('button:has-text("继续")').click();
+  await waitFile(() => addedMp4(beforeSet).length === 1, '重启后继续下载');
+  added = addedMp4(beforeSet);
+  assert.equal(added.length, 1, '重启续传应只落盘 1 个文件 · 实际: ' + JSON.stringify(added));
+  assert.equal(fs.statSync(path.join(DL, added[0])).size, PAUSE.length, '重启续传后文件应完整');
+  assert.equal(md5File(path.join(DL, added[0])), PAUSE_MD5, '重启续传后字节应与源一致');
+  await page2.waitForTimeout(1600);
+  const queueAfter = JSON.parse(fs.readFileSync(path.join(DATA, 'queue.json'), 'utf8'));
+  assert.equal(queueAfter.tasks.length, 0, '任务下完后队列文件不应再留着它 · 实际: ' + JSON.stringify(queueAfter.tasks));
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '重启续传完成后不应留下临时目录');
+  await boot2.app.close();
+
+  assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);

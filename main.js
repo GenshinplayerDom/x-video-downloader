@@ -27,6 +27,7 @@ const API_VX = process.env.XVD_API_VX || 'https://api.vxtwitter.com';
 const API_SYND = process.env.XVD_API_SYND || 'https://cdn.syndication.twimg.com';
 
 let win = null;
+let quitting = false;
 let settings = null;
 let history = [];
 const downloads = new Map();
@@ -39,6 +40,22 @@ function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function dataDir() { return app.getPath('userData'); }
 function settingsFile() { return path.join(dataDir(), 'settings.json'); }
 function historyFile() { return path.join(dataDir(), 'history.json'); }
+function queueFile() { return path.join(dataDir(), 'queue.json'); }
+
+// 设置 / 记录 / 队列都先写 .tmp 再改名：写到一半断电或强杀时，留在盘上的
+// 是旧文件而不是半截 JSON，否则下次启动会「记录全空」
+function writeJsonAtomic(file, value) {
+  const tmp = file + '.tmp';
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2));
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (x) { }
+    return false;
+  }
+}
 
 function defaultSettings() {
   return {
@@ -66,7 +83,7 @@ function loadSettings() {
 
 function saveSettings(next) {
   settings = Object.assign(defaultSettings(), settings || {}, next || {});
-  try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch (e) { }
+  writeJsonAtomic(settingsFile(), settings);
   applyProxy();
   // 并发数改大之后，排队里的任务要立刻起来，不能等某个在跑的任务结束才生效
   if (typeof pump === 'function') { try { pump(); } catch (e) { } }
@@ -90,7 +107,92 @@ function loadHistory() {
 }
 
 function saveHistory() {
-  try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(historyFile(), JSON.stringify(history.slice(0, 200), null, 2)); } catch (e) { }
+  writeJsonAtomic(historyFile(), history.slice(0, 200));
+}
+
+/* ---------------- 未完成任务落盘 ---------------- */
+// 队列原本只活在内存里：关掉应用（甚至只是崩溃）后，排队和正在下的任务连同
+// 已下的几十 MB 分片一起消失。这里把它们写进 queue.json，启动时恢复成「已暂停」，
+// 用户点「继续」就能从断点接着下。
+let queueSaveTimer = null;
+
+function serializeTask(t) {
+  return {
+    url: t.url,
+    dir: t.dir,
+    filename: t.filename,
+    threads: t.threads,
+    tweetId: t.tweetId,
+    title: t.title,
+    thumb: t.thumb,
+    total: t.total,
+    received: t.received,
+    ranges: t.ranges,
+    tmpDir: t.tmpDir,
+    parts: t.parts.map(function (p) { return { index: p.index, start: p.start, size: p.size, got: p.got }; })
+  };
+}
+
+function saveQueueNow() {
+  const list = [];
+  downloads.forEach(function (t) {
+    if (['queued', 'downloading', 'paused'].includes(t.status)) list.push(serializeTask(t));
+  });
+  writeJsonAtomic(queueFile(), { version: 1, at: Date.now(), tasks: list });
+}
+
+// 下载过程中 tick 会频繁触发，写盘要节流，否则一个小任务能写上千次
+function saveQueue() {
+  if (queueSaveTimer) return;
+  queueSaveTimer = setTimeout(function () { queueSaveTimer = null; saveQueueNow(); }, 800);
+}
+
+// 启动时恢复：任务一律先置成「已暂停」，不自动开跑（用户的网络 / 磁盘状况可能已经变了）。
+// 分片进度以磁盘上临时文件的真实大小为准——记录里的 got 可能落后于最后一次写盘。
+function restoreQueue() {
+  let raw = null;
+  try { raw = JSON.parse(fs.readFileSync(queueFile(), 'utf8')); } catch (e) { raw = null; }
+  const list = (raw && Array.isArray(raw.tasks)) ? raw.tasks : [];
+  const restored = [];
+  list.forEach(function (rec) {
+    if (!rec || !rec.url || !rec.filename) return;
+    const id = 't' + (++downloadSeq);
+    const task = new DownloadTask({
+      id: id,
+      url: String(rec.url),
+      dir: rec.dir || settings.downloadDir,
+      filename: safeName(rec.filename || 'x-video.mp4'),
+      threads: rec.threads,
+      tweetId: rec.tweetId,
+      title: rec.title,
+      thumb: rec.thumb
+    });
+    task.total = Number(rec.total) || 0;
+    task.ranges = rec.ranges === true ? true : (rec.ranges === false ? false : null);
+    let received = 0;
+    const tmpDir = String(rec.tmpDir || '');
+    if (tmpDir && fs.existsSync(tmpDir)) {
+      task.tmpDir = tmpDir;
+      if (Array.isArray(rec.parts) && rec.parts.length) {
+        task.parts = rec.parts.map(function (p) {
+          const size = Math.max(0, Number(p && p.size) || 0);
+          const got = Math.min(size, fileSize(path.join(tmpDir, 'part' + (Number(p && p.index) || 0) + '.tmp')));
+          return { index: Number(p && p.index) || 0, start: Number(p && p.start) || 0, size: size, got: got };
+        });
+        received = task.parts.reduce(function (n, p) { return n + p.got; }, 0);
+      } else {
+        received = fileSize(path.join(tmpDir, 'single.tmp'));
+      }
+    }
+    // 分片全下完了但上次没来得及合并：保持原样交给 start() 走合并，不必重下
+    task.received = received;
+    task.status = 'paused';
+    task.paused = true;
+    task.restored = true;
+    downloads.set(id, task);
+    restored.push(id);
+  });
+  return restored;
 }
 
 function applyProxy() {
@@ -169,6 +271,9 @@ function releasePath(p) {
 }
 
 function emit(id, patch) {
+  // 队列状态变化都从这里经过，顺手把未完成任务写盘（内部节流），
+  // 这样关掉应用、甚至直接强杀，下次启动都能接着下
+  saveQueue();
   if (!win || win.isDestroyed()) return;
   const task = downloads.get(id);
   const payload = Object.assign({ id }, task ? {
@@ -502,12 +607,12 @@ class DownloadTask {
     this.error = '';
     try {
       // 首次启动才做探测与分片规划；暂停后续跑直接复用已下载的分片进度
-      if (!this.tmpDir) {
-        fs.mkdirSync(this.dir, { recursive: true });
-        this.path = uniquePath(this.dir, this.filename);
-        this.tmpDir = path.join(this.dir, '.xvd-tmp-' + this.id);
-        fs.mkdirSync(this.tmpDir, { recursive: true });
-      }
+      fs.mkdirSync(this.dir, { recursive: true });
+      // 恢复的任务已经有分片目录（可能在上次用的下载目录里），不能按新 id 重开一个，
+      // 否则断点进度就白存了
+      if (!this.path) this.path = uniquePath(this.dir, this.filename);
+      if (!this.tmpDir) this.tmpDir = path.join(this.dir, '.xvd-tmp-' + this.id);
+      fs.mkdirSync(this.tmpDir, { recursive: true });
       // 探测阶段就被暂停的任务：续跑时 total 还是 0，若不再探一次就会静默降级成单连接，
       // 白丢多线程加速。只在「一个字节都还没下、也没规划分片」时补探。
       if (!this.total && !this.received && !this.parts.length) {
@@ -587,7 +692,9 @@ class DownloadTask {
         cleanupDir(this.tmpDir);
         releasePath(this.path);
       }
-      else if (this.paused) { this.status = 'paused'; }
+      // 退出应用时主动 abort 掉连接：这不是失败，要按暂停收尾，
+      // 更不能清理分片目录——否则「关掉应用再打开」就永远接不上断点
+      else if (this.paused || quitting) { this.status = 'paused'; }
       // 用户刚点了「继续」：这轮是被打断的旧任务，新一轮会接着下，
       // 这里既不能报错，也不能清理分片，否则进度白丢
       else if (stale()) { return; }
@@ -711,7 +818,7 @@ function cleanupDir(dir) {
 // 崩溃 / 强杀之后，下载目录里会留下 .xvd-tmp-* 和 .xvd-merge 半成品：
 // 队列只存在内存里，重启后没法续传，这些就是纯垃圾。启动时清掉超过 24 小时的，
 // 既不攒垃圾，也不会误删另一个实例正在下的任务。
-function sweepStaleTemp(dir) {
+function sweepStaleTemp(dir, keep) {
   if (!dir) return;
   let names = [];
   try { names = fs.readdirSync(dir); } catch (e) { return; }
@@ -719,6 +826,8 @@ function sweepStaleTemp(dir) {
   names.forEach(function (name) {
     if (!/^\.xvd-tmp-/.test(name) && !/\.xvd-merge$/.test(name)) return;
     const p = path.join(dir, name);
+    // 仍在恢复出来的队列里、等着用户点继续的断点，不能当垃圾清掉
+    if (keep && keep.has(p)) return;
     try {
       if (fs.statSync(p).mtimeMs > cutoff) return;
       fs.rmSync(p, { recursive: true, force: true });
@@ -779,6 +888,8 @@ function friendlyError(e) {
 }
 
 function pump() {
+  // 正在退出：不要再拉起排队任务，否则退出途中又新建临时目录
+  if (quitting) return;
   const limit = Math.max(1, Math.min(8, Number(settings && settings.concurrency) || 3));
   for (const task of downloads.values()) {
     if (running.size >= limit) break;
@@ -912,11 +1023,12 @@ ipcMain.handle('xvd:dl-clear-done', function () {
       downloads.delete(id);
     }
   });
+  saveQueueNow();
   return ok({ removed: removed });
 });
 ipcMain.handle('xvd:dl-list', function () {
   const list = [];
-  downloads.forEach(function (t) { list.push({ id: t.id, status: t.status, filename: t.filename, path: t.path, total: t.total, received: t.received, error: t.error, tweetId: t.tweetId, title: t.title, thumb: t.thumb }); });
+  downloads.forEach(function (t) { list.push({ id: t.id, status: t.status, filename: t.filename, path: t.path, total: t.total, received: t.received, error: t.error, tweetId: t.tweetId, title: t.title, thumb: t.thumb, restored: !!t.restored }); });
   return ok({ list: list });
 });
 
@@ -935,9 +1047,14 @@ if (!gotLock) {
   app.whenReady().then(function () {
     loadSettings();
     loadHistory();
-    sweepStaleTemp(settings.downloadDir);
+    // 先恢复队列拿到断点目录，再清扫垃圾，避免把等下要续传的分片当残留删掉
+    const restored = restoreQueue();
+    const keep = new Set();
+    downloads.forEach(function (t) { if (t.tmpDir) keep.add(t.tmpDir); });
+    sweepStaleTemp(settings.downloadDir, keep);
     applyProxy();
     createWindow();
+    if (restored.length) console.log('[xvd] 已恢复 ' + restored.length + ' 个未完成任务，等待用户继续');
     app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
 }
@@ -947,7 +1064,12 @@ app.on('window-all-closed', function () { if (process.platform !== 'darwin') app
 // 退出前中断所有任务并清掉半成品分片：队列只存在于内存，重启后无法续传，
 // 留着 .xvd-tmp-* 目录只会在下载目录里堆积垃圾。
 app.on('before-quit', function () {
+  quitting = true;
+  // 只掐断连接，不删临时分片：未完成的任务已经在 queue.json 里，
+  // 下次启动能从这个断点接着下
   downloads.forEach(function (t) {
-    try { t.abortAll(); cleanupDir(t.tmpDir); releasePath(t.path); } catch (e) { }
+    try { t.abortAll(); } catch (e) { }
   });
+  if (queueSaveTimer) { clearTimeout(queueSaveTimer); queueSaveTimer = null; }
+  saveQueueNow();
 });

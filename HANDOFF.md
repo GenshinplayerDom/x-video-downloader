@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.6 |
+| 版本 | 1.0.7 |
 | 单测 `npm test` | 16/16 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
 | 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版；已内置 `scripts/build-guard.cjs`：缺 wine 直接拦下，产出空壳包 / asar 缺模块时报错 |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.6> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.7> |
 
-产物：`dist/XDownloader-Setup-1.0.6-x64.exe`、`dist/XDownloader-1.0.6-x64-portable.exe`。
+产物：`dist/XDownloader-Setup-1.0.7-x64.exe`、`dist/XDownloader-1.0.7-x64-portable.exe`。
 
 ## 目录结构
 
@@ -45,6 +45,9 @@
 - 是否分片由 `core.decideChunked(total, threads, ranges)` 决定；探测回 200（没理会 Range）必须按不支持处理，分片请求被回 200 时一个字节都没下成要自动降级单连接，别直接判任务失败。
 - 单连接续传要看 `core.resumePlan(status, contentRange, offset)`：服务端回 206 但起点不是本次请求的 offset（有的 CDN 永远从 0 回），只能清空重下，否则整份内容会被追加到文件中间。
 - 总量未知时用 `core.totalFromHeaders()` 从 Content-Range / Content-Length 补出来，单连接的进度、超额写入保护、完整性判断都依赖它。
+- 未完成任务持久化在 `queue.json`（只写 queued / downloading / paused）。恢复时一律置为 paused，分片进度以磁盘临时文件真实大小为准，不能用记录里的 got。
+- 退出（`before-quit`）只 abort 不删 `.xvd-tmp-*`，并把 `quitting` 置真，让被中断的任务按「暂停」收尾；`pump()` 在 quitting 时不再拉起新任务。
+- `sweepStaleTemp` 必须跳过仍在队列里的断点目录，否则「关掉应用再打开」就接不上。
 - 拒绝一个响应时用 `dropResponse(ctrl, res)` 直接 abort，**不要** `await res.body.cancel()`：服务端还在推大数据时它会一直挂着，任务永远停在「下载中」。
 - 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
 
