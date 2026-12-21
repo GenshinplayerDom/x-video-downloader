@@ -615,6 +615,16 @@ function md5File(p) {
   await page.waitForTimeout(400);
   await shot('05b-history-missing');
 
+  // 8b) 历史里「文件已删除」的记录能直接重新下载，落回原文件名且字节一致
+  const deletedJpg = jpgs[0];
+  assert.ok(!fs.existsSync(path.join(DL, deletedJpg)), '前置条件：该文件应已被删除');
+  await page.locator('#history-list .history-item.is-missing').first().locator('button.redl').click();
+  await waitFile(() => fs.existsSync(path.join(DL, deletedJpg)) && md5File(path.join(DL, deletedJpg)) === PHOTO_MD5, '历史记录重新下载');
+  assert.ok(fs.existsSync(path.join(DL, deletedJpg)), '重新下载应落回原文件名');
+  assert.equal(md5File(path.join(DL, deletedJpg)), PHOTO_MD5, '重新下载的字节应与源一致');
+  await page.waitForTimeout(800);
+  await shot('05c-history-redownload');
+
   // 9) 「清理已完成」要真正回收主进程里的任务表，否则长会话会一直攒着标题与路径
   const beforeClear = await page.evaluate(() => window.xvd.downloadList());
   assert.ok(beforeClear.ok && beforeClear.list.length >= 10, '清理前应有一批已完成任务 · 实际: ' + (beforeClear.list || []).length);
@@ -680,7 +690,7 @@ function md5File(p) {
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);

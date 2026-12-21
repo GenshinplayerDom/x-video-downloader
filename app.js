@@ -565,7 +565,12 @@
     }
   }
 
+  let batchDispatching = false;
   function downloadBatch() {
+    // 连点两次会把整批任务入两遍队，直接多下一份；入队期间先锁住按钮逻辑
+    if (batchDispatching) return;
+    batchDispatching = true;
+    setTimeout(function () { batchDispatching = false; }, 1200);
     let n = 0;
     state.batch.forEach(function (item) {
       if (!item.selected || !item.tweet) return;
@@ -610,11 +615,29 @@
         '</div>' +
         '<div class="history-actions-cell">' +
           (missing
-            ? '<button type="button" class="btn ghost" disabled>文件已删除</button>'
+            ? '<button type="button" class="btn ghost redl">重新下载</button>'
             : '<button type="button" class="btn ghost open">打开</button>' +
               '<button type="button" class="btn ghost reveal">文件夹</button>') +
           '<button type="button" class="btn ghost danger del">移除</button>' +
         '</div>';
+      // 文件被手动删掉 / 清了下载目录后，记录只剩一条死链；这里直接按原地址重下，
+      // 落回原来的目录与原文件名（占用时自动加 (1)）
+      if (missing && rec.url) {
+        item.querySelector('.redl').addEventListener('click', async function () {
+          const r = await api.downloadAdd({
+            url: rec.url,
+            filename: rec.filename || 'x-video.mp4',
+            dir: rec.dir || '',
+            tweetId: rec.tweetId,
+            title: rec.title,
+            thumb: rec.thumb,
+            dedupe: true
+          });
+          if (!r || !r.ok) { toast((r && r.error) || '重新下载失败', 'bad'); return; }
+          toast('已重新加入下载队列：' + (rec.filename || ''), 'ok');
+          if (!r.duplicate) openQueue(true);
+        });
+      }
       if (!missing) {
         item.querySelector('.open').addEventListener('click', async function () {
           const r = await api.openFile(rec.path);
@@ -711,7 +734,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.8';
+    $('version-text').textContent = 'X 视频下载器 v1.0.9';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

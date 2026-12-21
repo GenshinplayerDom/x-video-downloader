@@ -14,7 +14,7 @@
 - **队列管理**：并发上限可调，支持暂停 / 继续 / 取消、打开文件、定位所在文件夹，任务状态实时刷新。
 - **批量模式**：一次粘贴最多 20 条链接，串行解析降低风控概率，可勾选后一键全部下载。
 - **图片原图**：推文配图按原始分辨率保存。
-- **下载记录**：保留最近 200 条，可打开、定位、单条移除或清空。
+- **下载记录**：保留最近 200 条，可打开、定位、单条移除或清空；文件被外部删掉后可在记录里一键重新下载。
 - **代理设置**：跟随系统 / 直连 / 自定义 HTTP(S) 或 SOCKS5，国内使用需自备代理。
 - **深浅双主题**：深色为默认，浅色一键切换。
 
@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.8-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.8/XDownloader-Setup-1.0.8-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.8-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.8/XDownloader-1.0.8-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.9-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.9/XDownloader-Setup-1.0.9-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.9-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.9/XDownloader-1.0.9-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.8](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.7)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.9](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.9)。
 
 ## 使用
 
@@ -64,6 +64,14 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.9（2026-12-22）
+
+发布页：[v1.0.9](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.9)
+
+- **下载记录里能重新下载**：文件被手动删掉、或清了下载目录后，那条记录不再只是「文件已删除」的死链——点「重新下载」按原地址重新入队，落回原目录与原文件名（被占用时自动加 ` (1)`），记录里同时补上目录字段以支持这个入口
+- 批量下载连点不再把整批任务入两遍队（此前每点一次就多下一份）
+- 分片请求回 206 却 0 字节时不再按指数退避重试 3 次白等约 2.4 秒，直接报错交给上层
 
 ### 1.0.8（2026-12-22）
 
@@ -133,7 +141,7 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 修掉拒绝响应时 `await body.cancel()` 卡死导致任务永远停在「下载中」的问题
 - 新增读取看门狗：连接存在但 60 秒没有数据时中断并按错误重试
 - 取消下载后不会残留 `.xvd-tmp-*` 临时目录
-- 下载记录会检测文件是否还在，被外部删除的记录标记「文件已删除」并禁用打开
+- 下载记录会检测文件是否还在，被外部删除的记录标记「文件已删除」，并提供「重新下载」按钮按原地址、原目录、原文件名重新拉回（1.0.9 起可点，此前只能禁用打开）
 - 文件名截断不再切断 emoji 代理对，避免 Windows 上生成非法文件名
 
 ### 1.0.2（2026-12-06）

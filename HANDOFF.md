@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.8 |
-| 单测 `npm test` | 16/16 通过 |
+| 版本 | 1.0.9 |
+| 单测 `npm test` | 19/19 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
-| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失」用例） |
+| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失 → 重新下载」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版；已内置 `scripts/build-guard.cjs`：缺 wine 直接拦下，产出空壳包 / asar 缺模块时报错 |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.8> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.9> |
 
-产物：`dist/XDownloader-Setup-1.0.8-x64.exe`、`dist/XDownloader-1.0.8-x64-portable.exe`。
+产物：`dist/XDownloader-Setup-1.0.9-x64.exe`、`dist/XDownloader-1.0.9-x64-portable.exe`。
 
 ## 目录结构
 
@@ -24,7 +24,7 @@
 - `index.html` / `styles.css` / `app.js`：渲染进程，深色为默认，浅色可切换。
 - `lib/core.js`：纯逻辑（链接解析、画质归一、文件名清洗、体积估算、记录 ID），被单测直接引用。
 - `lib/naming.js`：文件名分配（同名递增、预留集合、500 个用满后时间戳兜底），被单测直接引用。
-- `tests/core.test.cjs`：13 个用例（含 Range 响应校验、emoji 安全截断、图片扩展名推断）。
+- `tests/core.test.cjs`：19 个用例（含 Range 响应校验、emoji 安全截断、图片扩展名推断）。
 - `scripts/check.cjs`：语法、文件清单、版本号一致性、**打包清单是否覆盖所有本地 require**。
 - `scripts/build-guard.cjs`：打包前后守卫（wine 是否可用、产物体积、asar 内是否含主进程与 lib 模块）。
 - `scripts/smoke.cjs`：本地 mock 服务同时充当解析 API 与视频 CDN。
@@ -37,6 +37,7 @@
 - 文件名格式：`@用户名 - 正文片段 [pN] [推文ID].mp4`；重名自动 `(1)(2)`，并有一份**已分配未落盘**的路径保留表，防止并发任务抢到同名。
 - 下载请求**不要**带 `referer: https://x.com/`：Chromium 会把跨域 Referer 判为非法并直接 `ERR_BLOCKED_BY_CLIENT`，这是 1.0.0 修掉的坑。
 - 分片下载有 3 次重试（400ms→800ms 退避），重试从 `part.got` 续拉；`chunkOnce` / `singleOnce` 才是一次请求的边界，别把重试写进它们内部。
+- 下载记录里带 `dir` 字段（1.0.9 起）：记录页的「重新下载」靠它把文件放回原目录，缺字段时退回设置里的下载目录。
 - 任务结束必须 `releasePath(this.path)`，否则失败一次后同名下载会带 ` (1)` 后缀。
 - 文件名分配统一走 `lib/naming.js` 的 `uniquePath`：占满 500 个同名时用时间戳兜底，**不能**回落成已存在的路径（会覆盖用户文件）。
 - 历史记录 ID 用 `core.makeRecordId()`，不要再用任务序号（重启会重号，删一条连带删多条）。

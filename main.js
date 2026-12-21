@@ -696,6 +696,7 @@ class DownloadTask {
         title: this.title,
         filename: path.basename(this.path),
         path: this.path,
+        dir: path.dirname(this.path),
         size: size,
         thumb: this.thumb,
         at: Date.now(),
@@ -862,7 +863,7 @@ function fileSize(p) {
 function isRetryable(e) {
   const msg = String((e && e.message) || '');
   if (/HTTP 4\d\d/.test(msg)) return false;
-  if (/不支持断点续传|超出分片范围|未按分片返回/.test(msg)) return false;
+  if (/不支持断点续传|超出分片范围|未按分片返回|没有返回分片数据/.test(msg)) return false;
   return true;
 }
 
