@@ -415,6 +415,17 @@ function md5File(p) {
   assert.match(await page.locator('.media-row').first().locator('.media-size').textContent(), /预估 7\.8 MB/, '应显示预估体积');
   await shot('01-home-result');
 
+  // 1b) 缩略图 / 原推链接：应交给系统浏览器，不能在应用内新建一个裸窗口
+  await app.evaluate(({ shell }) => {
+    globalThis.__opened = [];
+    shell.openExternal = (u) => { globalThis.__opened.push(u); return Promise.resolve(); };
+  });
+  await page.locator('.media-row').first().locator('.media-thumb').click();
+  await page.waitForTimeout(800);
+  const openedUrls = await app.evaluate(() => globalThis.__opened || []);
+  assert.ok(openedUrls.length === 1 && /^https?:\/\//.test(openedUrls[0]), '外链应交系统浏览器 · 实际: ' + JSON.stringify(openedUrls));
+  assert.equal(app.windows().length, 1, '不应在应用内新建窗口 · 实际窗口数: ' + app.windows().length);
+
   // 2) 分片下载 → 落盘字节校验
   await page.locator('.media-row').first().locator('.dl-one').click();
   await page.locator('#queue-panel').waitFor({ state: 'visible', timeout: 5000 });
@@ -686,11 +697,26 @@ function md5File(p) {
   await page2.waitForTimeout(500);
   assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('dup-test')), '取消后不应留下重复下载的文件 · 实际: ' + JSON.stringify(fs.readdirSync(DL)));
 
+  // 12) 队列里已取消 / 失败的任务点「移除」要真的从主进程任务表里删掉，
+  //     否则下一次推送全量列表时卡片又会长回来
+  // 队列浮层在任务推送时会自动展开，这里只在收起状态下点开，避免把它点没了
+  await page2.evaluate(() => {
+    if (document.getElementById('queue-panel').hidden) document.getElementById('rail-queue').click();
+  });
+  await page2.locator('#queue-panel').waitFor({ state: 'visible', timeout: 5000 });
+  const cancelCard = page2.locator('.queue-card').filter({ hasText: 'dup-test.mp4' }).first();
+  await cancelCard.locator('button', { hasText: '移除' }).click();
+  await page2.waitForTimeout(600);
+  const remainCards = await page2.locator('.queue-card').filter({ hasText: 'dup-test.mp4' }).count();
+  assert.equal(remainCards, 0, '移除后卡片应消失');
+  const afterRemove = (await page2.evaluate(() => window.xvd.downloadList())).list.filter((t) => t.filename === 'dup-test.mp4');
+  assert.equal(afterRemove.length, 0, '主进程任务表里也不应残留 · 实际: ' + JSON.stringify(afterRemove.map((t) => t.status)));
+
   await boot2.app.close();
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 / 外链不新开窗口 / 队列移除 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);

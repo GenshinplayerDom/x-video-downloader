@@ -972,6 +972,17 @@ function createWindow() {
       sandbox: false
     }
   });
+  // 点击「打开原推」/ 缩略图 / 正文里的任何外链，默认行为是在应用内新建一个裸 BrowserWindow，
+  // 既绕开代理设置也没法用应用自己的界面管；统一交给系统浏览器，并挡住整窗跳走
+  win.webContents.setWindowOpenHandler(function (details) {
+    if (/^https?:\/\//i.test(details.url)) shell.openExternal(details.url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', function (e, url) {
+    if (url === win.webContents.getURL()) return;
+    e.preventDefault();
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+  });
   win.loadFile(path.join(__dirname, 'index.html'));
   win.on('closed', function () { win = null; });
 }
@@ -1066,6 +1077,19 @@ ipcMain.handle('xvd:dl-clear-done', function () {
   });
   saveQueueNow();
   return ok({ removed: removed });
+});
+// 队列卡片上的「移除」必须真的把任务从主进程表里删掉：只在渲染层 delete 一次，
+// 下一次其它任务 tick 推全量列表时卡片又会长回来，看着像点了没反应
+ipcMain.handle('xvd:dl-remove', function (e, id) {
+  const t = downloads.get(id);
+  if (!t) return ok({ removed: false });
+  if (['queued', 'downloading', 'paused'].includes(t.status) || running.has(id)) {
+    return { ok: false, error: '任务还在进行，请先取消' };
+  }
+  releasePath(t.path);
+  downloads.delete(id);
+  saveQueueNow();
+  return ok({ removed: true });
 });
 ipcMain.handle('xvd:dl-list', function () {
   const list = [];

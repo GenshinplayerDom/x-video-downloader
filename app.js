@@ -55,17 +55,25 @@
     toast._t = setTimeout(function () { el.hidden = true; }, 2600);
   }
 
+  // 按码点截断：String.prototype.slice 会从中间劈开 emoji 的代理对，
+  // 半个字符传到主进程就成了乱码文件名
+  function truncateSafe(s, n) {
+    const chars = Array.from(String(s == null ? '' : s));
+    return chars.length > n ? chars.slice(0, n).join('') : chars.join('');
+  }
+
   function safeName(s) {
-    return String(s || '')
+    const raw = String(s || '')
       .replace(/[\\/:*?"<>|\r\n\t]/g, ' ')
       .replace(/\s+/g, ' ')
       .replace(/^\.+/, '')
-      .trim()
-      .slice(0, 90);
+      .trim();
+    return truncateSafe(raw, 90);
   }
 
   function textSnippet(text) {
-    return safeName(String(text || '').replace(/https?:\/\/\S+/g, '').replace(/[@#]/g, '').trim()).slice(0, 42) || '无正文';
+    const s = safeName(String(text || '').replace(/https?:\/\/\S+/g, '').replace(/[@#]/g, '').trim());
+    return truncateSafe(s, 42) || '无正文';
   }
 
   function dateText(iso) {
@@ -381,6 +389,7 @@
     if (task.status === 'paused') return 'paused';
     if (task.status === 'done') return 'done';
     if (task.status === 'error') return 'error';
+    if (task.status === 'cancelled') return 'cancelled';
     return 'idle';
   }
 
@@ -418,7 +427,14 @@
       addBtn('打开文件', 'primary', function () { api.openFile(task.path); });
       addBtn('所在文件夹', '', function () { api.reveal(task.path); });
     }
-    if (task.status === 'error') addBtn('移除', 'danger', function () { delete state.tasks[task.id]; renderQueue(); });
+    if (task.status === 'error' || task.status === 'cancelled') {
+      addBtn('移除', 'danger', async function () {
+        // 只删渲染层的缓存没用：主进程会在下一次推送里把整份列表再发回来
+        if (IS_ELECTRON) await api.downloadRemove(task.id).catch(function () { });
+        delete state.tasks[task.id];
+        renderQueue();
+      });
+    }
   }
 
   function updateQueueCard(card, task) {
@@ -734,7 +750,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.9';
+    $('version-text').textContent = 'X 视频下载器 v1.0.10';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

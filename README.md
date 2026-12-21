@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.9-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.9/XDownloader-Setup-1.0.9-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.9-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.9/XDownloader-1.0.9-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.10-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.10/XDownloader-Setup-1.0.10-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.10-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.10/XDownloader-1.0.10-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.9](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.9)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.10](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.10)。
 
 ## 使用
 
@@ -64,6 +64,14 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.10（2026-12-22）
+
+发布页：[v1.0.10](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.10)
+
+- **队列里的「移除」现在真的移除**：失败 / 已取消的任务此前只在界面上删一下，主进程任务表还留着，下一次进度推送把全量列表发回来时卡片又长回去；现在会同步回收主进程条目并落盘
+- **外链改走系统浏览器**：点缩略图或「打开原推」时，Electron 默认会在应用内新建一个没有地址栏的裸窗口（还绕开代理设置），现在统一交给系统默认浏览器，并禁止主窗口被导航到外部网页
+- 标题截断改为按码点切分，避免把 emoji 劈成半个字符带进文件名
 
 ### 1.0.9（2026-12-22）
 
