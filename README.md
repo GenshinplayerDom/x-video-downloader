@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.10-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.10/XDownloader-Setup-1.0.10-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.10-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.10/XDownloader-1.0.10-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.11-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.11/XDownloader-Setup-1.0.11-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.11-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.11/XDownloader-1.0.11-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.10](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.10)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.11](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.11)。
 
 ## 使用
 
@@ -64,6 +64,14 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.11（2026-12-22）
+
+发布页：[v1.0.11](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.11)
+
+- **设置写入加校验**：`settings.json` 可能被手改或写脏，此前会原样合进内存——并发数写成 99 就真的并发 99 个下载、线程数写成 0 会让分片逻辑拿 0、解析源写成别的值会让解析源列表整个空掉、代理地址写成一句人话会让所有请求失败还看不出原因。现在统一收敛：并发 1–8、线程 1–8，未知解析源/代理模式/主题回落到默认，不像 `host:port` 的代理地址直接清空
+- **批量下载入队后自动清空勾选**：列表留着勾选状态时，过一会儿再点一次「批量下载」会把同一批媒体再入一遍队
+- 下载记录的时间字段改成容错解析，脏数据不会再让整个记录页渲染不出来
 
 ### 1.0.10（2026-12-22）
 

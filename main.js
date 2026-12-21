@@ -73,7 +73,7 @@ function defaultSettings() {
 function loadSettings() {
   try {
     const raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
-    settings = Object.assign(defaultSettings(), raw || {});
+    settings = core.normalizeSettings(defaultSettings(), raw || {});
   } catch (e) {
     settings = defaultSettings();
   }
@@ -82,7 +82,7 @@ function loadSettings() {
 }
 
 function saveSettings(next) {
-  settings = Object.assign(defaultSettings(), settings || {}, next || {});
+  settings = core.normalizeSettings(Object.assign(defaultSettings(), settings || {}), next || {});
   writeJsonAtomic(settingsFile(), settings);
   applyProxy();
   // 并发数改大之后，排队里的任务要立刻起来，不能等某个在跑的任务结束才生效

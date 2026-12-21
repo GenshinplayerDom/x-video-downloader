@@ -182,3 +182,26 @@ test('totalFromHeaders 在探测没总量时补出真实总长', function () {
   assert.equal(core.totalFromHeaders(200, '', '1000', 0), 1000);
   assert.equal(core.totalFromHeaders(206, '', '', 0), 0, '什么头都没有就仍然未知');
 });
+
+test('normalizeSettings 收住手改 / 写脏的 settings.json', function () {
+  const base = { downloadDir: '/tmp/x', concurrency: 3, threads: 4, proxyMode: 'system', proxyUrl: '', apiSource: 'auto', nameWithId: false, theme: 'dark' };
+  const r = core.normalizeSettings(base, { concurrency: 99, threads: 0 });
+  assert.equal(r.concurrency, 8, '并发数越界应收到 8');
+  assert.equal(r.threads, 1, '线程数不得为 0');
+  assert.equal(core.normalizeSettings(base, { concurrency: 'abc' }).concurrency, 3, '非数字应保留原值');
+  assert.equal(core.normalizeSettings(base, { apiSource: 'weibo' }).apiSource, 'auto', '未知解析源应回落，否则解析源列表会空掉');
+  assert.equal(core.normalizeSettings(base, { proxyMode: 'nope' }).proxyMode, 'system', '未知代理模式应回落');
+  assert.equal(core.normalizeSettings(base, { downloadDir: '  ' }).downloadDir, '/tmp/x', '空目录不能覆盖');
+  assert.equal(core.normalizeSettings(base, { theme: 'blue' }).theme, 'dark', '未知主题回落到深色');
+  assert.equal(core.normalizeSettings(base, null).concurrency, 3, '没传 patch 时原样返回');
+});
+
+test('normalizeProxyUrl 只接受像代理的地址', function () {
+  assert.equal(core.normalizeProxyUrl('192.168.1.2:7890'), 'http://192.168.1.2:7890', '裸 host:port 补上协议');
+  assert.equal(core.normalizeProxyUrl('socks5://127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(core.normalizeProxyUrl('http://proxy.local:8080'), 'http://proxy.local:8080');
+  assert.equal(core.normalizeProxyUrl('随便写点中文'), '', '不像代理就当作没填');
+  assert.equal(core.normalizeProxyUrl('192.168.1.2'), '', '缺端口不算代理');
+  assert.equal(core.normalizeProxyUrl(''), '');
+  assert.equal(core.normalizeProxyUrl(null), '');
+});

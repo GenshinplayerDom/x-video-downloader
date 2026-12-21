@@ -477,6 +477,9 @@ function md5File(p) {
   const jpgsAfterBatch = fs.readdirSync(DL).filter((n) => n.endsWith('.jpg'));
   assert.equal(jpgsAfterBatch.length, 3, '批量应把图片一起下载（之前 1 张 + 每条 1 张）· 实际: ' + JSON.stringify(fs.readdirSync(DL)));
   await shot('03-batch');
+  // 入队后勾选要清空、按钮变灰：否则过一会儿再点一次会把这 6 条再入一遍队
+  assert.equal(await page.locator('#batch-download').isDisabled(), true, '批量入队后「批量下载」应不可再点');
+  assert.match(await page.locator('#batch-summary').textContent(), /可下载\s*0\s*条/, '批量入队后勾选应清空');
   await page.click('#queue-close');
 
   // 5.5) 服务端完全忽略 Range（任何请求都回 200 全量）：应识别为不支持分段，
@@ -712,11 +715,22 @@ function md5File(p) {
   const afterRemove = (await page2.evaluate(() => window.xvd.downloadList())).list.filter((t) => t.filename === 'dup-test.mp4');
   assert.equal(afterRemove.length, 0, '主进程任务表里也不应残留 · 实际: ' + JSON.stringify(afterRemove.map((t) => t.status)));
 
+  // 13) 设置写入要收敛：手改 / 写脏的字段不能直接生效（并发 99、线程 0、未知解析源、乱填代理）
+  const clamped = await page2.evaluate(() => window.xvd.settingsSet({ concurrency: 99, threads: 0, apiSource: 'weibo', proxyMode: 'custom', proxyUrl: '不是代理' }));
+  assert.ok(clamped.ok, '设置应写入成功');
+  assert.equal(clamped.settings.concurrency, 8, '并发数应收到上限 8 · 实际: ' + clamped.settings.concurrency);
+  assert.equal(clamped.settings.threads, 1, '线程数不得为 0 · 实际: ' + clamped.settings.threads);
+  assert.equal(clamped.settings.apiSource, 'auto', '未知解析源应回落到自动 · 实际: ' + clamped.settings.apiSource);
+  assert.equal(clamped.settings.proxyUrl, '', '不像代理的地址应被清空 · 实际: ' + clamped.settings.proxyUrl);
+  await page2.evaluate(() => window.xvd.settingsSet({ concurrency: 3, threads: 4, proxyMode: 'system' }));
+  const back = (await page2.evaluate(() => window.xvd.settingsGet())).settings;
+  assert.equal(back.concurrency, 3, '设置能改回原值');
+
   await boot2.app.close();
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 / 外链不新开窗口 / 队列移除 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 / 外链不新开窗口 / 队列移除 / 批量去勾 / 设置收敛 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);

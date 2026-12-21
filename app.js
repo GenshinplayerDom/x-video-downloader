@@ -601,8 +601,12 @@
         n += 1;
       });
     });
-    if (!n) toast('没有选中任何可下载的媒体', 'warn');
-    else toast('已加入 ' + n + ' 个下载任务', 'ok');
+    if (!n) { toast('没有选中任何可下载的媒体', 'warn'); return; }
+    // 入队后把勾选清掉：列表留着勾选状态的话，隔一会儿再点一次「批量下载」
+    // 就会把同一批媒体再入一遍队（批量下载不走单条去重）
+    state.batch.forEach(function (item) { item.selected = false; });
+    renderBatch();
+    toast('已加入 ' + n + ' 个下载任务', 'ok');
   }
 
   /* ---------------- 历史 ---------------- */
@@ -625,7 +629,7 @@
         (rec.thumb ? '<img class="history-thumb" alt="" src="' + esc(rec.thumb) + '">' : '<div class="history-thumb"></div>') +
         '<div class="history-body">' +
           '<div class="history-name" title="' + esc(rec.filename || '') + '">' + esc(rec.filename || '文件') + '</div>' +
-          '<div class="history-meta"><span>' + fmtBytes(rec.size) + '</span><span>' + dateText(rec.at ? new Date(rec.at).toISOString() : '') + '</span><span>' + esc(rec.title || '') + '</span>' +
+          '<div class="history-meta"><span>' + fmtBytes(rec.size) + '</span><span>' + dateText(rec.at) + '</span><span>' + esc(rec.title || '') + '</span>' +
             (missing ? '<span class="missing-tag">文件已删除</span>' : '') +
           '</div>' +
         '</div>' +
@@ -750,7 +754,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.10';
+    $('version-text').textContent = 'X 视频下载器 v1.0.11';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;
