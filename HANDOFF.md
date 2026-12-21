@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.7 |
+| 版本 | 1.0.8 |
 | 单测 `npm test` | 16/16 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
 | 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版；已内置 `scripts/build-guard.cjs`：缺 wine 直接拦下，产出空壳包 / asar 缺模块时报错 |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.7> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.8> |
 
-产物：`dist/XDownloader-Setup-1.0.7-x64.exe`、`dist/XDownloader-1.0.7-x64-portable.exe`。
+产物：`dist/XDownloader-Setup-1.0.8-x64.exe`、`dist/XDownloader-1.0.8-x64-portable.exe`。
 
 ## 目录结构
 
@@ -48,6 +48,8 @@
 - 未完成任务持久化在 `queue.json`（只写 queued / downloading / paused）。恢复时一律置为 paused，分片进度以磁盘临时文件真实大小为准，不能用记录里的 got。
 - 退出（`before-quit`）只 abort 不删 `.xvd-tmp-*`，并把 `quitting` 置真，让被中断的任务按「暂停」收尾；`pump()` 在 quitting 时不再拉起新任务。
 - `sweepStaleTemp` 必须跳过仍在队列里的断点目录，否则「关掉应用再打开」就接不上。
+- 重复入队去重只在调用方传 `dedupe: true` 时生效（单条下载按钮 / 全部下载），且要 url + dir + filename 三者相同；批量下载不能去重，两条推文可能引用同一媒体但期望两份文件。
+- 单连接收尾必须按磁盘文件大小核对 `total`，不能只信 `received` 内存计数。
 - 拒绝一个响应时用 `dropResponse(ctrl, res)` 直接 abort，**不要** `await res.body.cancel()`：服务端还在推大数据时它会一直挂着，任务永远停在「下载中」。
 - 只处理公开推文，无登录态；不解析 m3u8；GIF 存为无声 mp4；Note Tweet 不展开全文。
 

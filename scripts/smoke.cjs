@@ -663,11 +663,24 @@ function md5File(p) {
   const queueAfter = JSON.parse(fs.readFileSync(path.join(DATA, 'queue.json'), 'utf8'));
   assert.equal(queueAfter.tasks.length, 0, '任务下完后队列文件不应再留着它 · 实际: ' + JSON.stringify(queueAfter.tasks));
   assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('.xvd-tmp-')), '重启续传完成后不应留下临时目录');
+  // 11) 同一媒体重复入队：复用进行中的任务，不能下第二遍、也不能多出 (1) 文件
+  const dupUrl = base + '/media/slow.mp4';
+  const dup1 = await page2.evaluate((u) => window.xvd.downloadAdd({ url: u, filename: 'dup-test.mp4', dedupe: true }), dupUrl);
+  const dup2 = await page2.evaluate((u) => window.xvd.downloadAdd({ url: u, filename: 'dup-test.mp4', dedupe: true }), dupUrl);
+  assert.ok(dup1.ok && dup2.ok, '两次添加入队都应返回成功 · 实际: ' + JSON.stringify([dup1, dup2]));
+  assert.equal(dup2.duplicate, true, '同一 URL 重复添加必须被识别为重复');
+  assert.equal(dup2.id, dup1.id, '重复添加应复用同一个任务 id');
+  const dupList = (await page2.evaluate(() => window.xvd.downloadList())).list.filter((t) => t.filename === 'dup-test.mp4');
+  assert.equal(dupList.length, 1, '同一 URL 只应有一个任务 · 实际: ' + JSON.stringify(dupList.map((t) => t.id)));
+  await page2.evaluate((id) => window.xvd.downloadCancel(id), dup1.id);
+  await page2.waitForTimeout(500);
+  assert.ok(!fs.readdirSync(DL).some((n) => n.startsWith('dup-test')), '取消后不应留下重复下载的文件 · 实际: ' + JSON.stringify(fs.readdirSync(DL)));
+
   await boot2.app.close();
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);

@@ -133,11 +133,20 @@ function serializeTask(t) {
   };
 }
 
+let queueLastEmpty = false;
+
 function saveQueueNow() {
   const list = [];
   downloads.forEach(function (t) {
     if (['queued', 'downloading', 'paused'].includes(t.status)) list.push(serializeTask(t));
   });
+  // 没有未完成任务时，第一次要把盘上的旧记录清成空，之后就别再每次 emit 都重写一遍
+  if (!list.length) {
+    if (queueLastEmpty) return;
+    queueLastEmpty = true;
+  } else {
+    queueLastEmpty = false;
+  }
   writeJsonAtomic(queueFile(), { version: 1, at: Date.now(), tasks: list });
 }
 
@@ -659,12 +668,20 @@ class DownloadTask {
       if (stale()) return;
       if (this.paused) { this.status = 'paused'; this.tick(true); return; }
       if (this.cancelled) { this.status = 'cancelled'; this.tick(true); cleanupDir(this.tmpDir); releasePath(this.path); return; }
-      // 分片模式的完整性交给 mergeParts 按临时文件实际大小核对（received 只是内存计数，
-      // 写失败后会偏高，拿它判会放过残缺的文件）
-      if (this.total && !this.parts.length && this.received < this.total) throw new Error('下载不完整（' + this.received + '/' + this.total + ' 字节）');
-      if (!this.total) this.total = this.received;
-      if (this.parts.length) await this.mergeParts();
-      else await fsp.rename(path.join(this.tmpDir, 'single.tmp'), this.path);
+      if (this.parts.length) {
+        // 分片模式的完整性交给 mergeParts 按临时文件实际大小核对
+        if (!this.total) this.total = this.received;
+        await this.mergeParts();
+      } else {
+        // 单连接落盘前也按磁盘真实大小核对：received 只是内存计数，
+        // 恢复出来的临时文件可能比预期长（上次写到一半的旧数据），直接改名会交出坏文件
+        const tmpFile = path.join(this.tmpDir, 'single.tmp');
+        const got = fileSize(tmpFile);
+        if (!this.total) this.total = got;
+        if (got !== this.total) throw new Error('下载文件大小与预期不符（' + got + '/' + this.total + ' 字节）');
+        this.received = got;
+        await fsp.rename(tmpFile, this.path);
+      }
       const size = (await fsp.stat(this.path)).size;
       this.status = 'done';
       this.total = size;
@@ -719,6 +736,8 @@ class DownloadTask {
     if (this.status !== 'paused') return;
     this.runId += 1;
     this.paused = false;
+    // 已经接手断点了，卡片上不该再挂着「上次未完成」
+    this.restored = false;
     this.status = 'queued';
     this.tick(true);
     // 上一轮可能还没完全退场（还在关写流），这时候再 pump 会两轮并发抢同一批分片；
@@ -903,6 +922,21 @@ function pump() {
   }
 }
 
+// 同一个媒体已经在排队 / 下载 / 暂停时不再建新任务：连点两下「下载」会让同一个
+// 文件被下两遍，白占带宽还多出个「(1)」文件。
+// 判定要连目录与文件名一起比——不同推文可能引用同一个媒体地址，但期望的文件名不同，
+// 那种情况是两个正常任务，不能互相顶掉
+function findActiveTask(url, dir, filename) {
+  let hit = null;
+  downloads.forEach(function (t) {
+    if (hit) return;
+    if (t.url !== url) return;
+    if (t.dir !== dir || t.filename !== filename) return;
+    if (['queued', 'downloading', 'paused'].includes(t.status)) hit = t;
+  });
+  return hit;
+}
+
 function addDownload(cfg) {
   const id = 't' + (++downloadSeq);
   const task = new DownloadTask(Object.assign({ id }, cfg));
@@ -1000,6 +1034,12 @@ ipcMain.handle('xvd:dl-add', function (e, cfg) {
   if (!/^https?:\/\//i.test(cfg.url)) return fail('下载地址不合法');
   const dir = cfg.dir || settings.downloadDir;
   const filename = safeName(cfg.filename || 'x-video.mp4');
+  // 只有「单个下载按钮」这种明确的一次性操作才去重：批量下载里两条推文可能引用
+  // 同一个媒体地址、期望生成两份文件，不能被当成重复顶掉
+  if (cfg.dedupe) {
+    const active = findActiveTask(String(cfg.url), dir, filename);
+    if (active) return ok({ id: active.id, duplicate: true });
+  }
   return ok(addDownload({
     url: cfg.url,
     dir: dir,

@@ -252,7 +252,7 @@
 
       row.querySelector('.dl-one').addEventListener('click', function () {
         const v = media.variants[Number(sel.value) || 0];
-        startDownload(tweet, media, v, i);
+        startDownload(tweet, media, v, i, { dedupe: true });
       });
     });
 
@@ -270,7 +270,7 @@
         '<div class="media-actions"><button type="button" class="btn primary dl-photo">下载图片</button></div>';
       list.appendChild(row);
       row.querySelector('.dl-photo').addEventListener('click', function () {
-        startDownload(tweet, { kind: 'photo', index: i + 1, thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i);
+        startDownload(tweet, { kind: 'photo', index: i + 1, thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i, { dedupe: true });
       });
     });
 
@@ -323,7 +323,7 @@
   }
 
   /* ---------------- 下载 ---------------- */
-  async function startDownload(tweet, media, variant, index) {
+  async function startDownload(tweet, media, variant, index, opts) {
     if (!IS_ELECTRON) { toast('请在桌面端应用里下载'); return; }
     if (!variant || !variant.url) { toast('这个画质没有可用直链', 'bad'); return; }
     const cfg = {
@@ -332,10 +332,13 @@
       tweetId: tweet.id,
       title: textSnippet(tweet.text),
       thumb: media.thumb || '',
-      threads: state.settings && state.settings.threads
+      threads: state.settings && state.settings.threads,
+      // 单条下载连点两下不该入两次队；批量下载不加这个标记
+      dedupe: !!(opts && opts.dedupe)
     };
     const r = await api.downloadAdd(cfg);
     if (!r || !r.ok) { toast((r && r.error) || '加入下载队列失败', 'bad'); return; }
+    if (r.duplicate) { toast('这个媒体已经在队列里了，没有重复添加', 'warn'); openQueue(true); return; }
     toast('已加入下载队列：' + ((tweet.author && tweet.author.screenName) ? '@' + tweet.author.screenName : '推文') + ' · ' + (media.kind === 'photo' ? '图片' : '视频'), 'ok');
     openQueue(true);
   }
@@ -345,11 +348,11 @@
     if (!t) return;
     let queued = 0;
     t.videos.forEach(function (media, i) {
-      startDownload(t, media, media.variants[0], i);
+      startDownload(t, media, media.variants[0], i, { dedupe: true });
       queued += 1;
     });
     t.photos.forEach(function (photo, i) {
-      startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i);
+      startDownload(t, { kind: 'photo', thumb: photo.thumb }, { url: photo.url, kind: 'jpg', ext: photo.ext || '.jpg' }, i, { dedupe: true });
       queued += 1;
     });
     if (!queued) toast('没有可下载的媒体', 'warn');
@@ -708,7 +711,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.7';
+    $('version-text').textContent = 'X 视频下载器 v1.0.8';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;
