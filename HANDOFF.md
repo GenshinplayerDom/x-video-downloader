@@ -8,14 +8,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 版本 | 1.0.11 |
+| 版本 | 1.0.12 |
 | 单测 `npm test` | 21/21 通过 |
 | 静态检查 `npm run check` | 通过（含打包清单依赖覆盖校验） |
-| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失 → 重新下载」「外链交系统浏览器、不新开窗口」「已取消任务从队列移除」「批量入队后清空勾选」「设置写入收敛」用例） |
+| 端到端 `npm run smoke` | 通过（本地 mock，含「分片中途断线 → 自动重试」「CDN 忽略 Range → 拒绝并报错」「单连接断线 → 续传」「忽略 Range 断线 → 自动清空重下」「暂停 → 继续 → 字节一致」「记录文件被删 → 标记缺失 → 重新下载」「外链交系统浏览器、不新开窗口」「已取消任务从队列移除」「批量入队后清空勾选」「设置写入收敛」「清空记录二次确认」「慢探测暂停让位」用例） |
 | Windows 打包 `npm run dist:win` | 通过，产出安装版与便携版；已内置 `scripts/build-guard.cjs`：缺 wine 直接拦下，产出空壳包 / asar 缺模块时报错 |
-| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.11> |
+| GitHub 仓库 / Release | <https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.12> |
 
-产物：`dist/XDownloader-Setup-1.0.11-x64.exe`、`dist/XDownloader-1.0.11-x64-portable.exe`。
+产物：`dist/XDownloader-Setup-1.0.12-x64.exe`、`dist/XDownloader-1.0.12-x64-portable.exe`。
 
 ## 目录结构
 
@@ -38,6 +38,9 @@
 - 下载请求**不要**带 `referer: https://x.com/`：Chromium 会把跨域 Referer 判为非法并直接 `ERR_BLOCKED_BY_CLIENT`，这是 1.0.0 修掉的坑。
 - 分片下载有 3 次重试（400ms→800ms 退避），重试从 `part.got` 续拉；`chunkOnce` / `singleOnce` 才是一次请求的边界，别把重试写进它们内部。
 - 下载记录里带 `dir` 字段（1.0.9 起）：记录页的「重新下载」靠它把文件放回原目录，缺字段时退回设置里的下载目录。
+- 探测请求（`probeOnce`）必须挂进 `this.controllers` 并用自己的 AbortController + 定时器，不能用独立 `withTimeout`：否则暂停 / 取消 / 退出时 `abortAll` 碰不到它，任务会占着并发名额等到超时。
+- `emit()` 推送里必须带 `restored` 字段：主进程改状态后界面靠它同步，漏了会让旧标记永远消不掉。
+- 设置下拉的 option 取值必须覆盖 `normalizeSettings` 允许的完整区间（并发、线程都是 1–8），否则写进去的值在界面上显示成空白。
 - 设置一律经 `core.normalizeSettings(base, patch)` 收敛（并发 1–8、线程 1–8、枚举值白名单、代理地址格式）；不要再用裸 `Object.assign` 合 settings，否则手改的 `settings.json` 会直接把并发数放大。
 - 窗口外链：主进程用 `setWindowOpenHandler` 把 http(s) 交给 `shell.openExternal` 并 `deny`，同时拦 `will-navigate`；渲染层可以直接 `window.open`，不会在应用内多开裸窗口。
 - 队列卡片的「移除」走 `xvd:dl-remove`（只允许非活跃任务），主进程删表 + `saveQueueNow()`；只在渲染层 delete 会被下一次全量推送覆盖回来。

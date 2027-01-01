@@ -634,8 +634,9 @@
           '</div>' +
         '</div>' +
         '<div class="history-actions-cell">' +
+          // 旧版本记录可能没保存直链，那种就没有「重新下载」可点，不要摆一个点了没反应的按钮
           (missing
-            ? '<button type="button" class="btn ghost redl">重新下载</button>'
+            ? (rec.url ? '<button type="button" class="btn ghost redl">重新下载</button>' : '')
             : '<button type="button" class="btn ghost open">打开</button>' +
               '<button type="button" class="btn ghost reveal">文件夹</button>') +
           '<button type="button" class="btn ghost danger del">移除</button>' +
@@ -734,7 +735,23 @@
       });
       renderQueue();
     });
+    // 清空记录一次点掉就没有了，误触代价太大：先变成「再点一次确认」，3 秒内没再点就恢复
     $('history-clear').addEventListener('click', async function () {
+      const btn = this;
+      if (!btn.dataset.armed) {
+        btn.dataset.armed = '1';
+        btn.dataset.label = btn.textContent;
+        btn.textContent = '再点一次确认清空';
+        clearTimeout(btn._armTimer);
+        btn._armTimer = setTimeout(function () {
+          delete btn.dataset.armed;
+          btn.textContent = btn.dataset.label || '清空记录';
+        }, 3000);
+        return;
+      }
+      clearTimeout(btn._armTimer);
+      delete btn.dataset.armed;
+      btn.textContent = btn.dataset.label || '清空记录';
       await api.historyClear();
       loadHistory();
       toast('下载记录已清空', 'ok');
@@ -754,7 +771,7 @@
     await loadSettings();
     bind();
     renderQueue();
-    $('version-text').textContent = 'X 视频下载器 v1.0.11';
+    $('version-text').textContent = 'X 视频下载器 v1.0.12';
     if (!IS_ELECTRON) {
       setHint('当前不是桌面端环境：解析与下载需要 Electron 客户端', 'bad');
       $('parse-btn').disabled = true;

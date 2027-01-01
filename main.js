@@ -294,7 +294,10 @@ function emit(id, patch) {
     error: task.error,
     tweetId: task.tweetId,
     title: task.title,
-    thumb: task.thumb
+    thumb: task.thumb,
+    // 恢复标记要跟着推送走：续传接手后主进程清了 restored，界面若收不到这个字段，
+    // 会把「上次未完成」一直挂在卡片上，下一次暂停又显示成上次遗留的任务
+    restored: !!task.restored
   } : {}, patch || {});
   win.webContents.send('xvd:dl-update', payload);
 }
@@ -352,25 +355,36 @@ class DownloadTask {
   }
 
   async probeOnce() {
-    const res = await net.fetch(this.url, { headers: this.headers({ range: 'bytes=0-0' }), signal: withTimeout(15000) });
-    const cr = res.headers.get('content-range') || '';
-    const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(cr);
-    try { if (res.body && res.body.cancel) res.body.cancel().catch(function () { }); } catch (e) { }
-    // 403 / 404 / 410 都是「这条链接没了」，不能拿错误页的 content-length 当视频体积，
-    // 否则会按几百字节规划分片，最后把一段 HTML 存成 .mp4 还显示「完成」
-    if (!res.ok && res.status !== 206) {
-      const err = new Error('媒体地址返回 HTTP ' + res.status + (res.status === 403 || res.status === 404 || res.status === 410 ? '（链接可能已过期，请重新解析）' : ''));
-      err.code = 'BAD_STATUS';
-      err.retryable = res.status >= 500 || res.status === 429;
-      throw err;
+    // 探测请求也要挂到 controllers 上：暂停 / 取消 / 退出时 abortAll 必须能立刻掐断。
+    // 以前这里用的是独立的 15 秒超时信号，探测卡住时点「暂停」要等满 15 秒才生效，
+    // 而且这期间任务一直占着 running 名额，并发数满了的话后面的任务全被堵住
+    const ctrl = new AbortController();
+    this.controllers.add(ctrl);
+    const timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { } }, 15000);
+    try {
+      const res = await net.fetch(this.url, { headers: this.headers({ range: 'bytes=0-0' }), signal: ctrl.signal });
+      const cr = res.headers.get('content-range') || '';
+      const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(cr);
+      try { if (res.body && res.body.cancel) res.body.cancel().catch(function () { }); } catch (e) { }
+      // 403 / 404 / 410 都是「这条链接没了」，不能拿错误页的 content-length 当视频体积，
+      // 否则会按几百字节规划分片，最后把一段 HTML 存成 .mp4 还显示「完成」
+      if (!res.ok && res.status !== 206) {
+        const err = new Error('媒体地址返回 HTTP ' + res.status + (res.status === 403 || res.status === 404 || res.status === 410 ? '（链接可能已过期，请重新解析）' : ''));
+        err.code = 'BAD_STATUS';
+        err.retryable = res.status >= 500 || res.status === 429;
+        throw err;
+      }
+      if (res.status === 206 && m) return { total: Number(m[1]) || 0, ranges: true };
+      // 206 但没有 Content-Range：总长未知，按 0 处理。
+      // 这里不能回 content-length —— 那只是这一个 1 字节分片的长度
+      if (res.status === 206) return { total: 0, ranges: true };
+      // 回 200 说明服务端根本没理会 Range：总长可以信 content-length，
+      // 但必须标记不支持分段，否则后面每一片都会被拒
+      return { total: Number(res.headers.get('content-length')) || 0, ranges: false };
+    } finally {
+      clearTimeout(timer);
+      this.controllers.delete(ctrl);
     }
-    if (res.status === 206 && m) return { total: Number(m[1]) || 0, ranges: true };
-    // 206 但没有 Content-Range：总长未知，按 0 处理。
-    // 这里不能回 content-length —— 那只是这一个 1 字节分片的长度
-    if (res.status === 206) return { total: 0, ranges: true };
-    // 回 200 说明服务端根本没理会 Range：总长可以信 content-length，
-    // 但必须标记不支持分段，否则后面每一片都会被拒
-    return { total: Number(res.headers.get('content-length')) || 0, ranges: false };
   }
 
   // 探测也要重试：CDN 抖动时一次探测失败，整个任务会在还没开始拉流时就报错

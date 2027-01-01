@@ -24,10 +24,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [XDownloader-Setup-1.0.11-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.11/XDownloader-Setup-1.0.11-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
-| [XDownloader-1.0.11-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.11/XDownloader-1.0.11-x64-portable.exe) | 便携版，双击即用，不写注册表 |
+| [XDownloader-Setup-1.0.12-x64.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.12/XDownloader-Setup-1.0.12-x64.exe) | 安装版，创建开始菜单与桌面快捷方式 |
+| [XDownloader-1.0.12-x64-portable.exe](https://github.com/GenshinplayerDom/x-video-downloader/releases/download/v1.0.12/XDownloader-1.0.12-x64-portable.exe) | 便携版，双击即用，不写注册表 |
 
-系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.11](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.11)。
+系统要求：Windows 10 / 11（64 位）。完整发布页见 [v1.0.12](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.12)。
 
 ## 使用
 
@@ -64,6 +64,16 @@ npm run dist:win  # 打包 Windows 安装包与便携版
 - 需要能访问解析源与视频 CDN 的网络环境，国内请先在设置里配置代理。
 
 ## 版本历史
+
+### 1.0.12（2027-01-02）
+
+发布页：[v1.0.12](https://github.com/GenshinplayerDom/x-video-downloader/releases/tag/v1.0.12)
+
+- **探测阶段暂停 / 取消立刻生效**：探测请求此前用的是独立的 15 秒超时信号，没挂进任务的控制器集合——探测卡住时点「暂停」要等 15 秒才真正松手，这期间还一直占着并发名额，并发满了后面的任务全被堵住。现在探测同样可被 `abortAll` 掐断，暂停后约半秒即让出名额
+- **接手续传后再暂停不再误挂「上次未完成」**：主进程清了 `restored` 标记但推送里没带这个字段，界面上的旧标记一直消不掉
+- **设置下拉补齐 1–8 全部取值**：设置收敛把并发 / 线程限制在 1–8，但下拉框只列了 2/4/6/8（并发还缺 5、7），写进去的数字在界面上显示成空白；现在补齐，线程另加「1 线程（不分片）」
+- **「清空记录」改为二次确认**：第一次点击按钮变成「再点一次确认清空」，3 秒内再点才真清空，避免误触抹掉最多 200 条记录
+- 旧记录缺直链时不再摆一个点了没反应的「重新下载」按钮
 
 ### 1.0.11（2026-12-22）
 

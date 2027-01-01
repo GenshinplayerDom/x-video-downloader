@@ -259,6 +259,16 @@ const server = http.createServer(function (req, res) {
     res.end(HIGH);
     return;
   }
+  // 探测特别慢的端点：bytes=0-0 的探测请求延迟 8 秒才回响应头，
+  // 用来验证探测阶段点「暂停」能立刻掐断请求、马上让出并发名额
+  if (url.pathname === '/media/slowprobe.mp4') {
+    if (/^bytes=0-0$/.test(String(req.headers.range || ''))) {
+      const timer = setTimeout(function () { try { sendRange(req, res, SMALL); } catch (e) { } }, 8000);
+      req.on('close', function () { clearTimeout(timer); });
+      return;
+    }
+    return sendRange(req, res, SMALL);
+  }
   if (url.pathname === '/media/photo.jpg') return sendRange(req, res, PHOTO);
   if (url.pathname === '/media/slow.mp4') {
     // 限速：每 40ms 发 32KB，保证「取消」来得及
@@ -639,6 +649,18 @@ function md5File(p) {
   await page.waitForTimeout(800);
   await shot('05c-history-redownload');
 
+  // 8c) 「清空记录」要二次确认：第一次点击只进入确认态，再点一次才真清空，避免误触抹掉整份记录
+  // 8b 重新下载会自动弹出队列浮层盖在记录页右侧，先把浮层收起来再点右上角的清空按钮
+  await page.click('#queue-close');
+  await page.waitForTimeout(200);
+  const histBeforeClear = await page.locator('#history-list .history-item').count();
+  await page.click('#history-clear');
+  assert.equal((await page.locator('#history-clear').textContent()).trim(), '再点一次确认清空', '第一次点击应进入确认态');
+  assert.equal(await page.locator('#history-list .history-item').count(), histBeforeClear, '第一次点击不应清空记录');
+  await page.click('#history-clear');
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history-item').length === 0, null, { timeout: 5000 });
+  assert.equal(await page.locator('#history-empty').isVisible(), true, '清空后应显示空状态');
+
   // 9) 「清理已完成」要真正回收主进程里的任务表，否则长会话会一直攒着标题与路径
   const beforeClear = await page.evaluate(() => window.xvd.downloadList());
   assert.ok(beforeClear.ok && beforeClear.list.length >= 10, '清理前应有一批已完成任务 · 实际: ' + (beforeClear.list || []).length);
@@ -677,6 +699,19 @@ function md5File(p) {
     const card = document.querySelector('#queue-list .queue-card');
     return card && /上次未完成/.test(card.querySelector('.queue-status').textContent);
   }, null, { timeout: 10000 });
+  await page2.locator('#queue-list .queue-card').first().locator('button:has-text("继续")').click();
+  // 续传接手后 restored 标记要同步清掉：此时再暂停一次，卡片不能还挂着「上次未完成」
+  await page2.waitForFunction(() => {
+    const card = document.querySelector('#queue-list .queue-card');
+    return card && /下载中/.test(card.querySelector('.queue-status').textContent);
+  }, null, { timeout: 10000 });
+  await page2.locator('#queue-list .queue-card').first().locator('button:has-text("暂停")').click();
+  await page2.waitForFunction(() => {
+    const card = document.querySelector('#queue-list .queue-card');
+    return card && /已暂停/.test(card.querySelector('.queue-status').textContent);
+  }, null, { timeout: 10000 });
+  const pausedAgainText = await page2.locator('#queue-list .queue-card').first().locator('.queue-status').textContent();
+  assert.ok(!/上次未完成/.test(pausedAgainText), '接手续传后再暂停不应还挂「上次未完成」· 实际: ' + pausedAgainText);
   await page2.locator('#queue-list .queue-card').first().locator('button:has-text("继续")').click();
   await waitFile(() => addedMp4(beforeSet).length === 1, '重启后继续下载');
   added = addedMp4(beforeSet);
@@ -726,11 +761,31 @@ function md5File(p) {
   const back = (await page2.evaluate(() => window.xvd.settingsGet())).settings;
   assert.equal(back.concurrency, 3, '设置能改回原值');
 
+  // 14) 探测阶段点「暂停」要立刻生效：探测请求必须能被 abort 掉并马上让出并发名额，
+  //     不能占着名额等 15 秒超时（mock 的 slowprobe 要 8 秒才回探测响应）
+  await page2.evaluate(() => window.xvd.settingsSet({ concurrency: 1 }));
+  const slow = await page2.evaluate((u) => window.xvd.downloadAdd({ url: u, filename: 'slowprobe-test.mp4' }), base + '/media/slowprobe.mp4');
+  await page2.waitForFunction(async (id) => {
+    const r = await window.xvd.downloadList();
+    const t = r.list.find((x) => x.id === id);
+    return !!(t && t.status === 'downloading');
+  }, slow.id, { timeout: 5000 });
+  const tPause = Date.now();
+  await page2.evaluate((id) => window.xvd.downloadPause(id), slow.id);
+  await page2.evaluate((u) => window.xvd.downloadAdd({ url: u, filename: 'after-pause.mp4' }), base + '/media/norange.mp4');
+  await waitFile(() => fs.existsSync(path.join(DL, 'after-pause.mp4')), '暂停探测中的任务后排队任务应立刻开始');
+  const pausedElapsed = Date.now() - tPause;
+  assert.ok(pausedElapsed < 5000, '暂停后应立即让出并发名额（慢探测延迟 8 秒）· 实际耗时 ' + pausedElapsed + 'ms');
+  assert.equal(md5File(path.join(DL, 'after-pause.mp4')), NORANGE_MD5, '被放行的任务字节应与源一致');
+  await page2.evaluate((id) => window.xvd.downloadCancel(id), slow.id);
+  await page2.waitForTimeout(400);
+  await page2.evaluate(() => window.xvd.settingsSet({ concurrency: 3 }));
+
   await boot2.app.close();
 
   assert.equal(dropCount, 1, '断线重试场景应被真实触发');
   server.close();
-  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 / 外链不新开窗口 / 队列移除 / 批量去勾 / 设置收敛 全链路通过');
+  console.log('PASS: 解析 / 分片下载 / 取消 / 图片 / 批量 / 设置 / 历史 / 单连接续传 / 忽略 Range 重下 / 暂停继续 / 未知总长补齐 / 续传起点校验 / 重启断点续传 / 重复入队去重 / 历史重新下载 / 外链不新开窗口 / 队列移除 / 批量去勾 / 设置收敛 / 清空记录二次确认 / 慢探测暂停让位 全链路通过');
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch(async function (e) {
   console.error('FAIL:', e && e.stack || e);
